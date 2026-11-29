@@ -73,7 +73,8 @@ class AStarDroneController:
                          for floor_id, floor in world.floors.items())
         if world is not self._world:
             self.invalidate()
-            self.coordinator = GlobalCoordinator(world)
+            algorithm = getattr(world.navigation_graph, "algorithm", "Dijkstra")
+            self.coordinator = GlobalCoordinator(world, routing_algorithm=algorithm)
         if world is not self._world or topology != self._topology:
             self.invalidate()
             self._clearances.clear()
@@ -114,7 +115,8 @@ class AStarDroneController:
         goal = self.planned_windows[drone][-1] if path else route[min(cursor + self.lookahead, len(route) - 1)]
         return tuple(path or ()), goal
 
-    def get_actions(self, simulation, routes=None):
+    def get_actions(self, simulation, routes=None, *, policy=None):
+        """Use policy decisions when supplied, with None delegating movement to A*."""
         self._sync_world(simulation.grid_world)
         if routes is None:
             routes = self.coordinator.drone_routes
@@ -127,7 +129,7 @@ class AStarDroneController:
         actions = []
         reserved = set()
         for drone in simulation.drones:
-            action, destination = self._choose_action(simulation, drone, routes)
+            action, destination = self._choose_action(simulation, drone, routes, policy)
             if destination is not None and destination in reserved:
                 action, destination = Action.STAY, None
             if destination is not None:
@@ -138,7 +140,7 @@ class AStarDroneController:
             actions.append(action)
         return actions
 
-    def _choose_action(self, simulation, drone, routes):
+    def _choose_action(self, simulation, drone, routes, policy=None):
         if getattr(drone, "in_stair_transit", False):
             return Action.STAY, None
         world = self._world
@@ -156,15 +158,21 @@ class AStarDroneController:
         if blocked:
             self.paths.pop(drone, None)
 
+        if policy is not None:
+            route = tuple(routes.get(drone, ()))
+            self._sync_route(drone, route)
+            waiting = bool(route) and self._should_wait(simulation, drone, route)
+            decision = policy(simulation, drone, route, waiting)
+            if decision is not None:
+                return decision
+
         for attempt in range(2):
             route = tuple(routes.get(drone, ()))
             if not route:
                 route = tuple(self._request_route(drone))
                 if not route:
                     return Action.STAY, None
-            if route != self._routes.get(drone):
-                self.invalidate(drone)
-                self._routes[drone] = route
+            self._sync_route(drone, route)
             cursor = self.route_cursors.get(drone, 0)
             node = self._node(position)
             matching = [index for index in range(cursor, len(route))
@@ -188,7 +196,7 @@ class AStarDroneController:
                 } if blocked else set()
                 path = self._plan(drone, route, cursor, occupied)
             if path and len(path) > 1:
-                if self._should_wait(simulation, drone, route):
+                if policy is None and self._should_wait(simulation, drone, route):
                     return Action.STAY, None
                 destination = path[1]
                 if destination[0] != drone.floor_id:
@@ -208,6 +216,11 @@ class AStarDroneController:
             else:
                 break
         return Action.STAY, None
+
+    def _sync_route(self, drone, route):
+        if route != self._routes.get(drone):
+            self.invalidate(drone)
+            self._routes[drone] = route
 
     def _request_route(self, drone):
         self.coordinator.update_graph_passability()

@@ -6,10 +6,14 @@ import numpy as np
 import torch
 from torch import nn
 from controls.action import Action
+from controls.drone_astar import AStarDroneController
 from controls.drone_cnn import ENCODED_SIZE, HISTORY_FRAMES, VIEW_RADIUS, VIEW_SIZE, map_encoder
 from map.cell import CellType
 logger = logging.getLogger(__name__)
 ACTION_DIRECTIONS = {Action.STAY: (0, 0), Action.UP: (0, -1), Action.DOWN: (0, 1), Action.LEFT: (-1, 0), Action.RIGHT: (1, 0)}
+DIRECTIONAL_ACTIONS = (Action.UP, Action.DOWN, Action.LEFT, Action.RIGHT)
+LOOP_LOOKBACK_TICKS = 4
+ASTAR_RECOVERY_TICKS = 5
 PATCH_RADIUS = VIEW_RADIUS
 PATCH_SIZE = VIEW_SIZE
 CHANNELS = 2
@@ -34,10 +38,10 @@ class DroneTransition:
 
 class DroneQNetwork(nn.Module):
 
-    def __init__(self):
+    def __init__(self, action_count=len(Action)):
         super().__init__()
         self.map_encoder = map_encoder(STACKED_CHANNELS)
-        self.features = nn.Sequential(nn.Linear(ENCODED_SIZE + 2, 128), nn.ReLU(), nn.Linear(128, len(Action)))
+        self.features = nn.Sequential(nn.Linear(ENCODED_SIZE + 2, 128), nn.ReLU(), nn.Linear(128, action_count))
 
     def forward(self, state):
         patch, offsets = state
@@ -89,6 +93,9 @@ class DQNDroneController:
         self.navigation_best = {}
         self.navigation_paid = set()
         self.navigation_exits_paid = set()
+        self.astar = AStarDroneController() if not training else None
+        self.recent_positions = {}
+        self.recovery_until = {}
 
     def reset(self):
         self.finish_episode()
@@ -103,14 +110,27 @@ class DQNDroneController:
         self.reward_distance_fields.clear()
         self.reward_world = None
         self.reward_topology = ()
+        self.recent_positions.clear()
+        self.recovery_until.clear()
+        if self.astar is not None:
+            self.astar.reset()
 
     def invalidate(self):
         """Discard cached distance fields after environment edits."""
         self.reward_distance_fields.clear()
         self.reward_world = None
         self.reward_topology = ()
+        if self.astar is not None:
+            self.astar.reset()
 
     def get_actions(self, simulation, routes):
+        if self.astar is not None:
+            active = set(simulation.drones)
+            for drone in self.recent_positions.keys() - active:
+                self.recent_positions.pop(drone)
+                self.recovery_until.pop(drone, None)
+            return self.astar.get_actions(simulation, routes, policy=self._runtime_action)
+
         actions = []
         for drone in simulation.drones:
             if getattr(drone, 'in_stair_transit', False):
@@ -133,6 +153,45 @@ class DQNDroneController:
                 self.record_transition(simulation, drone, state, action, route_ids)
             actions.append(action)
         return actions
+
+    def _runtime_action(self, simulation, drone, route, waiting):
+        state, route_ids = self._observe(simulation, drone, route)
+        recovering = self._recovering_from_loop(simulation, drone)
+        if waiting:
+            return Action.STAY, None
+
+        world = simulation.grid_world
+        stair = world.stair_cluster_at(drone.floor_id, drone.grid_x, drone.grid_y)
+        cursor = self.route_cursors.get(drone, 0)
+        if (stair is not None and 0 < cursor < len(route)
+                and route[cursor - 1] == stair
+                and world._get_stair_cluster(stair).linked_to == route[cursor]):
+            return Action.USE_STAIRS, None
+        if recovering:
+            return None  # Let A* choose the movement for this tick.
+
+        legal_actions = self._legal_actions(simulation, drone)
+        if not legal_actions:
+            return Action.STAY, None
+        action = self._select_action(state, legal_actions, drone, route_ids, simulation)
+        dx, dy = ACTION_DIRECTIONS[action]
+        return action, (drone.floor_id, drone.grid_x + dx, drone.grid_y + dy)
+
+    def _recovering_from_loop(self, simulation, drone):
+        tick = simulation.step_count
+        position = (drone.floor_id, drone.grid_x, drone.grid_y)
+        history = self.recent_positions.setdefault(drone, deque(maxlen=LOOP_LOOKBACK_TICKS + 1))
+        recovering = tick < self.recovery_until.get(drone, tick)
+        if not history or history[-1][0] != tick:
+            returned = bool(history) and position != history[-1][1] and any(
+                tick - seen_tick <= LOOP_LOOKBACK_TICKS and seen_position == position
+                for seen_tick, seen_position in history
+            )
+            history.append((tick, position))
+            if returned and not recovering:
+                self.recovery_until[drone] = tick + ASTAR_RECOVERY_TICKS
+                recovering = True
+        return recovering
 
     def _assigned_group(self, simulation, drone):
         return [evacuee for evacuee in simulation.evacuees if drone.drone_id is not None and evacuee.assigned_drone_id == drone.drone_id]
@@ -278,7 +337,14 @@ class DQNDroneController:
             logger.warning('Drone model at %s uses incompatible observations; retrain with train_drones.py', path)
             return False
         state_dict = checkpoint['state_dict']
-        self.policy_network.load_state_dict(state_dict)
+        action_count = state_dict['features.2.weight'].shape[0]
+        policy_network = self.policy_network
+        if not self.training and action_count != policy_network.features[-1].out_features:
+            if action_count not in (len(DIRECTIONAL_ACTIONS), len(Action)):
+                raise ValueError(f'Unsupported drone model output count: {action_count}')
+            policy_network = self.network_type(action_count).to(self.device).eval()
+        policy_network.load_state_dict(state_dict)
+        self.policy_network = policy_network
         if self.target_network is not None:
             self.target_network.load_state_dict(state_dict)
         return True
@@ -413,7 +479,7 @@ class DQNDroneController:
         return mask
 
     def _select_action(self, state, legal_actions, drone, route_ids, simulation):
-        legal_actions = [action for action in legal_actions if action in (Action.UP, Action.DOWN, Action.LEFT, Action.RIGHT)]
+        legal_actions = [action for action in legal_actions if action in DIRECTIONAL_ACTIONS]
         if not legal_actions:
             raise RuntimeError('Drone has no legal movement action')
         self.decision_count += 1
@@ -422,13 +488,12 @@ class DQNDroneController:
             return self._explore(legal_actions, drone)
         with torch.no_grad():
             q_values = self.policy_network(self._state_batch((state,)))[0].cpu().numpy()
-        legal_values = q_values[[int(action) for action in legal_actions]]
+        output_actions = DIRECTIONAL_ACTIONS if len(q_values) == len(DIRECTIONAL_ACTIONS) else Action
+        output_indices = {action: index for index, action in enumerate(output_actions)}
+        legal_values = q_values[[output_indices[action] for action in legal_actions]]
         if not np.isfinite(legal_values).all() or (self.max_training_q is not None and np.max(np.abs(legal_values)) > self.max_training_q):
             raise RuntimeError('Invalid or divergent DQN action values; start from fresh weights')
-        scores = np.full(len(Action), -np.inf, dtype=np.float32)
-        for action in legal_actions:
-            scores[int(action)] = q_values[int(action)]
-        return Action(int(np.argmax(scores)))
+        return legal_actions[int(np.argmax(legal_values))]
 
     def _explore(self, legal_actions, drone):
         return random.choice(legal_actions)
