@@ -201,6 +201,13 @@ class ProgramState:
         if getattr(context, "drone_mode_notice", ""):
             lines.append(context.drone_mode_notice)
         world = context.simulation.grid_world if context.simulation else None
+        door_flow = getattr(world, "door_flow", None) if world else None
+        if door_flow is not None:
+            congested = sum(1 for doorway in door_flow.doorways if doorway.congested)
+            queued = sum(doorway.queue for doorway in door_flow.doorways)
+            lines.append(
+                f"Exit flow: {door_flow.rate_per_cell:g}/cell/tick, queued {queued}, congested {congested}"
+            )
         if world and context.link_stairs_mode:
             if world.pending_stair_endpoint is not None:
                 pending_floor = world.pending_stair_endpoint[0] + 1
@@ -311,6 +318,9 @@ class ProgramState:
                 return
             if key == pygame.K_v:
                 program.view_options.show_drone_routes = not program.view_options.show_drone_routes
+                return
+            if key == pygame.K_o:
+                program.view_options.show_door_flow = not program.view_options.show_door_flow
                 return
         self.handle_key(program, key)
 
@@ -4148,6 +4158,7 @@ class SimulationRunningState(ProgramState):
                 evacuee_actions = get_actions(program.simulation.evacuees, options.action)
 
             if options.autonomous_drones and program.drone_controller:
+                program.reroute_for_door_flow()
                 drone_actions = program.autonomous_drone_actions()
             else:
                 drone_actions = get_actions(program.simulation.drones, options.action)
