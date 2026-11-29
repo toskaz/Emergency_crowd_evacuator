@@ -4692,15 +4692,20 @@ class SimulationEditorState(ProgramState):
             object_id="#btn_secondary",
         )
 
-        overlay_on = getattr(program.view_options, "show_plan_overlay", False)
-        has_ref = self._has_floor_plan_reference(active_floor, program)
-        self._build_bottom_canvas_controls(
-            program.ui_manager,
-            screen_w,
-            screen_h,
-            overlay_on and has_ref,
-            has_ref,
-            zoom_btn_id="#btn_secondary",
+        canvas_w = max(100, screen_w - SIDEBAR_WIDTH)
+        zoom_pill_x = canvas_w - 212 - 20
+        zoom_pill_y = screen_h - 52
+        self._btn_zoom_out = pygame_gui.elements.UIButton(
+            pygame.Rect(zoom_pill_x + 4, zoom_pill_y + 4, 68, 30),
+            "Zoom -",
+            manager=program.ui_manager,
+            object_id="#btn_secondary",
+        )
+        self._btn_zoom_in = pygame_gui.elements.UIButton(
+            pygame.Rect(zoom_pill_x + 140, zoom_pill_y + 4, 68, 30),
+            "Zoom +",
+            manager=program.ui_manager,
+            object_id="#btn_secondary",
         )
 
     def _zoom(self, program, factor, mouse_pos):
