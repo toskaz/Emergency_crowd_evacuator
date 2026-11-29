@@ -5,6 +5,9 @@ from grids.cluster import ClusterType
 from utils import config
 
 
+DOOR_CELL_RATE = 1.0
+
+
 class Doorway:
     def __init__(self, floor_id, doorway_id, kind, cluster_ids, cells, width, rate_per_cell):
         self.floor_id = floor_id
@@ -56,8 +59,9 @@ def build_doorways(floor_id, cluster_grid, rate_per_cell):
         kind = "exit" if clusters[0].type is ClusterType.EXIT else "door"
         cells = [cell for cluster in clusters for cell in cluster.cells]
         width = min(cluster.width or 1 for cluster in clusters)
+        rate = rate_per_cell if kind == "exit" else DOOR_CELL_RATE
         doorways.append(
-            Doorway(floor_id, doorway_id, kind, cluster_ids, cells, width, rate_per_cell)
+            Doorway(floor_id, doorway_id, kind, cluster_ids, cells, width, rate)
         )
 
     by_cluster = {
@@ -76,7 +80,7 @@ def build_doorways(floor_id, cluster_grid, rate_per_cell):
 class DoorFlow:
     def __init__(self, world, rate_per_cell=None):
         self.world = world
-        self.rate_per_cell = config.door_flow_per_cell if rate_per_cell is None else rate_per_cell
+        self.rate_per_cell = config.exit_flow_per_cell if rate_per_cell is None else rate_per_cell
         self.tick = 0
         self.waiting = {}
         self.moved = set()
@@ -133,56 +137,16 @@ class DoorFlow:
 
     def limit(self, entities, desired_moves, resolve):
         self.sync()
-        budgets = {doorway.key: doorway.allowed(self.tick) for doorway in self.doorways}
-        granted = {}
-        candidates = []
-        for entity in entities:
-            if entity not in desired_moves:
-                continue
-            if self.world.is_exit(entity.grid_x, entity.grid_y, entity.floor_id):
-                continue
-            target = self._entered_doorway(entity, desired_moves[entity])
-            if target is None:
-                granted[entity] = desired_moves[entity]
-            else:
-                candidates.append((entity, target))
-        candidates.sort(key=lambda item: -self.waiting.get(item[0], 0))
-
-        refused = set()
-        pending = list(candidates)
+        granted = {
+            entity: destination
+            for entity, destination in desired_moves.items()
+            if not self.world.is_exit(entity.grid_x, entity.grid_y, entity.floor_id)
+        }
         moves = resolve(granted)
-        while pending:
-            admitted = []
-            remaining = []
-            for entity, target in pending:
-                if budgets[target.key] > 0:
-                    budgets[target.key] -= 1
-                    granted[entity] = desired_moves[entity]
-                    admitted.append((entity, target))
-                else:
-                    remaining.append((entity, target))
-            if not admitted:
-                refused.update(entity for entity, _ in remaining)
-                break
-            moves = resolve(granted)
-            failed = [(entity, target) for entity, target in admitted if entity not in moves]
-            for entity, target in failed:
-                budgets[target.key] += 1
-                del granted[entity]
-                refused.add(entity)
-            if failed:
-                moves = resolve(granted)
-            pending = remaining
-            if not failed:
-                refused.update(entity for entity, _ in remaining)
-                break
-
-        for entity, target in candidates:
-            if entity in moves:
+        for entity, destination in moves.items():
+            target = self._entered_doorway(entity, destination)
+            if target is not None:
                 target.passed_this_tick += 1
-                self.waiting.pop(entity, None)
-            elif entity in refused:
-                self.waiting[entity] = self.waiting.get(entity, 0) + 1
         return moves
 
     def record_moves(self, moves):

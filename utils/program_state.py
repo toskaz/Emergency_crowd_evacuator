@@ -180,7 +180,7 @@ class ProgramState:
             congested = sum(1 for doorway in door_flow.doorways if doorway.congested)
             queued = sum(doorway.queue for doorway in door_flow.doorways)
             lines.append(
-                f"Door flow: {door_flow.rate_per_cell:g}/cell/tick, queued {queued}, congested {congested}"
+                f"Exit flow: {door_flow.rate_per_cell:g}/cell/tick, queued {queued}, congested {congested}"
             )
         if world and context.link_stairs_mode:
             if world.pending_stair_endpoint is not None:

@@ -20,7 +20,7 @@ from utils import config
 
 SETTINGS = (
     "door_flow_enabled",
-    "door_flow_per_cell",
+    "exit_flow_per_cell",
     "door_reroute_enabled",
     "reroute_min_gain",
     "min_ticks_between_reroutes",
@@ -45,7 +45,7 @@ class DoorwayWidthTest(unittest.TestCase):
     def test_two_cell_door_has_width_two(self):
         doors = [doorway for doorway in doorways_of(DOOR_ROOM) if doorway.kind == "door"]
         self.assertEqual([doorway.width for doorway in doors], [2])
-        self.assertAlmostEqual(doors[0].capacity, 2 * config.door_flow_per_cell)
+        self.assertAlmostEqual(doors[0].capacity, 2)
 
     def test_corridor_is_one_doorway_with_its_width(self):
         corridor = max(doorways_of(CORRIDOR), key=lambda doorway: len(doorway.cells))
@@ -80,14 +80,21 @@ class DoorLimitTest(ConfigTestCase):
         place_people(simulation, cells)
         return simulation
 
-    def test_door_lets_through_at_most_its_capacity(self):
+    def test_inner_door_is_not_limited(self):
+        config.exit_flow_per_cell = 10
         simulation = self.crowd(DOOR_ROOM, [(x, y) for x in range(1, 6) for y in range(1, 7)][:20])
-        door = None
-        for tick in range(1, 40):
+        for tick in range(1, 26):
             walk_to_exit(simulation, max_steps=1)
-            door = next(d for d in simulation.grid_world.door_flow.doorways if d.kind == "door")
-            self.assertLessEqual(door.passed, math.floor(door.capacity * tick + 1e-9))
-        self.assertGreater(door.passed, 0)
+        door = next(d for d in simulation.grid_world.door_flow.doorways if d.kind == "door")
+        self.assertEqual(door.passed, 20)
+
+    def test_exit_lets_out_at_most_its_capacity(self):
+        simulation = self.crowd(ONE_CELL_EXIT, [(x, y) for x in range(6, 9) for y in range(1, 6)][:10])
+        for tick in range(1, 30):
+            walk_to_exit(simulation, max_steps=1)
+            exit_doorway = next(d for d in simulation.grid_world.door_flow.doorways if d.kind == "exit")
+            self.assertLessEqual(exit_doorway.passed, math.floor(exit_doorway.capacity * tick + 1e-9))
+        self.assertGreater(exit_doorway.passed, 0)
 
     def test_limit_slows_the_crowd_down(self):
         cells = [(x, y) for x in range(1, 6) for y in range(1, 7)][:20]

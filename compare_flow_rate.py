@@ -30,8 +30,8 @@ TWO_EXITS = (
 
 MODES = (
     ("no flow limit", False, False),
-    ("flow limit", True, False),
-    ("flow limit + reroute", True, True),
+    ("exit limit", True, False),
+    ("exit limit + reroute", True, True),
 )
 
 
