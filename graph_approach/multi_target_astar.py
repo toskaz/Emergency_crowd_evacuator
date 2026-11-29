@@ -20,7 +20,7 @@ def find_path_multi_target_astar(G, source_nodes, target_node, floors=None):
                 source=target_node,
                 target=exit_node,
                 heuristic=lambda u, v: scaled_euclidean_heuristic(u, v, floors),
-                weight='weight', # TODO: trzeba dodac wagi jak bedzie Flow Rate
+                weight='weight',
             )
 
             distance = float(nx.path_weight(G, path, weight='weight'))

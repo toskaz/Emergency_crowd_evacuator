@@ -17,7 +17,7 @@ def find_path_multi_target_bidirectional_dijkstra(G, source_nodes, target_node):
                 G,
                 source=target_node,
                 target=exit_node,
-                weight='weight', # TODO: trzeba dodac wagi jak bedzie Flow Rate
+                weight='weight',
              )
 
             distance = float(distance)
