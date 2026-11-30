@@ -1,4 +1,5 @@
 from map.cell import CellType
+import os
 from graphics.colors import Color, assignment_color
 import pygame
 import pygame.gfxdraw
@@ -8,7 +9,33 @@ from grids.coordinates import grid_to_pixel, grid_to_pixel_center
 import utils.config as config
 from utils.config import cluster_size
 
-CLUSTER_COLORS = ((40, 170, 225), (245, 170, 60))
+_ENTITY_ICONS_RAW = {}
+_ENTITY_ICON_CACHE = {}
+
+def get_entity_icon(filename, size):
+    if filename not in _ENTITY_ICONS_RAW:
+        icon_path = os.path.join("assets", filename)
+        if os.path.exists(icon_path):
+            try:
+                _ENTITY_ICONS_RAW[filename] = pygame.image.load(icon_path).convert_alpha()
+            except pygame.error as e:
+                print(f"Failed to load {icon_path}: {e}")
+                _ENTITY_ICONS_RAW[filename] = None
+        else:
+            print(f"Icon not found: {icon_path}")
+            _ENTITY_ICONS_RAW[filename] = None
+
+    raw = _ENTITY_ICONS_RAW[filename]
+    if raw is None:
+        return None
+
+    size = max(4, int(size))
+    cache_key = (filename, size)
+    if cache_key not in _ENTITY_ICON_CACHE:
+        _ENTITY_ICON_CACHE[cache_key] = pygame.transform.smoothscale(raw, (size, size))
+    return _ENTITY_ICON_CACHE[cache_key]
+
+CLUSTER_COLORS = ((148, 163, 184), (203, 213, 225))
 
 CELL_COLORS = {
     CellType.EMPTY: Color.EMPTY.value,
@@ -69,11 +96,23 @@ def draw_map(screen, grid, show_grid, plan_overlay_surface=None):
                 )
 
             marker_color = ENTITY_COLORS.get(value)
-            if marker_color is not None:
+            if value == CellType.DRONE:
                 cx, cy = grid_to_pixel_center(x, y)
-                radius = max(2, d_size // 2)
-                pygame.draw.circle(screen, marker_color, (cx, cy), radius)
+                icon = get_entity_icon("agentIcon.svg", d_size)
+                if icon is not None:
+                    screen.blit(icon, icon.get_rect(center=(cx, cy)))
+                else:
+                    radius = max(2, d_size // 2)
+                    pygame.draw.circle(screen, Color.DRONE.value, (cx, cy), radius)
 
+            elif value == CellType.EVACUEE:
+                cx, cy = grid_to_pixel_center(x, y)
+                icon = get_entity_icon("evacueeIcon.svg", d_size)
+                if icon is not None:
+                    screen.blit(icon, icon.get_rect(center=(cx, cy)))
+                else:
+                    radius = max(2, d_size // 2)
+                    pygame.draw.circle(screen, Color.EVACUEE.value, (cx, cy), radius)
     if show_grid:
         end_x = px0 + grid.width * d_size
         end_y = py0 + grid.height * d_size
@@ -340,9 +379,22 @@ def draw_legend(screen, font, top_left=None, bottom_left=None):
     screen.blit(title, (x + pad_x, y + 6))
 
     cur_y = y + 24
+
+    LEGEND_ICONS = {
+        "Guide Agent": "agentIcon.svg",
+        "Evacuee": "evacueeIcon.svg",
+    }
+
     for name, color, is_circle in legend_items:
         center_y = cur_y + item_h // 2
-        if is_circle:
+        if name in LEGEND_ICONS:
+            icon = get_entity_icon(LEGEND_ICONS[name], 14)
+            if icon is not None:
+                screen.blit(icon, icon.get_rect(center=(x + pad_x + 5, center_y)))
+            else:
+                pygame.draw.circle(screen, color, (x + pad_x + 5, center_y), 5)
+                pygame.draw.circle(screen, (255, 255, 255), (x + pad_x + 5, center_y), 5, 1)
+        elif is_circle:
             pygame.draw.circle(screen, color, (x + pad_x + 5, center_y), 5)
             pygame.draw.circle(screen, (255, 255, 255), (x + pad_x + 5, center_y), 5, 1)
         elif name == "Hazard":
