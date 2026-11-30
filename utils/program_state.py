@@ -410,6 +410,11 @@ class MainMenuState(ProgramState):
         }
 
         panel_rect = pygame.Rect(right_x, top_y, right_w, content_h)
+        open_bottom = self._cta_rects["open"].bottom
+        wf_top = open_bottom + 18
+        wf_h = max(0, panel_rect.bottom - wf_top)
+        workflow_rect = pygame.Rect(left_x, wf_top, left_w, wf_h)
+
         panel_header_rect = pygame.Rect(right_x, top_y, right_w, 44)
         body_pad = 14
         body_rect = pygame.Rect(
@@ -462,6 +467,7 @@ class MainMenuState(ProgramState):
             "preview_outer_rect": preview_outer_rect,
             "preview_box_rect": preview_box_rect,
             "preview_caption_rect": preview_caption_rect,
+            "workflow_rect": workflow_rect,
         }
         return self._layout
 
@@ -962,6 +968,67 @@ class MainMenuState(ProgramState):
         right_surf = mono_font.render("[F] FLOORPLAN  [N] BLANK  [O] OPEN", True, status_text_col)
         screen.blit(right_surf, (screen_w - pad - right_surf.get_width(), bar_rect.centery - right_surf.get_height() // 2))
 
+    def _draw_workflow_box(self, screen, layout):
+        wf_rect = layout.get("workflow_rect")
+        if not wf_rect or wf_rect.h < 120:
+            return
+
+        pygame.draw.rect(screen, self.BG_CARD, wf_rect, border_radius=0)
+        pygame.draw.rect(screen, self.BORDER_BLACK, wf_rect, 2, border_radius=0)
+
+        pad_x = 18
+        pad_y = 16
+        hdr_font = get_font(13, bold=True)
+        step_title_font = get_font(13, bold=True)
+        step_desc_font = get_font(13)
+
+        hdr_surf = hdr_font.render("WORKFLOW // HOW IT WORKS", True, self.SIGNAL_GREEN)
+        screen.blit(hdr_surf, (wf_rect.x + pad_x, wf_rect.y + pad_y))
+
+        div_y = wf_rect.y + pad_y + hdr_surf.get_height() + 10
+        pygame.draw.line(
+            screen,
+            self.BORDER_BLACK,
+            (wf_rect.x + pad_x, div_y),
+            (wf_rect.right - pad_x, div_y),
+            1,
+        )
+
+        steps = [
+            (
+                "01 // IMPORT OR DRAW",
+                "Load a floorplan (DXF, IMG, PDF) or sketch a custom 2D grid.",
+            ),
+            (
+                "02 // CONFIGURE SCENARIO",
+                "Place exits, stairs, occupants, and dynamic fire/smoke hazards.",
+            ),
+            (
+                "03 // RUN & ANALYZE",
+                "Simulate real-time evacuation routing and bottleneck metrics.",
+            ),
+        ]
+
+        cur_y = div_y + 14
+        max_w = wf_rect.w - pad_x * 2
+        for title, desc in steps:
+            if cur_y + 36 > wf_rect.bottom - 10:
+                break
+            t_surf = step_title_font.render(title, True, (255, 255, 255))
+            screen.blit(t_surf, (wf_rect.x + pad_x, cur_y))
+            cur_y += t_surf.get_height() + 3
+            cur_y = self._draw_wrapped_text(
+                screen,
+                desc,
+                step_desc_font,
+                (200, 205, 214),  # #C8CDD6
+                wf_rect.x + pad_x,
+                cur_y,
+                max_w,
+                18,
+            )
+            cur_y += 10
+
     def render(self, program):
         screen = program.screen
         layout = self._compute_layout(screen.get_size())
@@ -1009,7 +1076,7 @@ class MainMenuState(ProgramState):
         sub_y = badge_rect.bottom + 12
         next_y = self._draw_wrapped_text(
             screen,
-            "DECISION-SUPPORT SYSTEM FOR 2D EVACUATION PLANNING",
+            "DECISION SUPPORT SYSTEM FOR 2D EVACUATION PLANNING",
             sub_font,
             (208, 212, 220),  # #D0D4DC
             left_x,
@@ -1030,7 +1097,7 @@ class MainMenuState(ProgramState):
 
         # Left Column: Stacked Sharp CTA Buttons
         cta_specs = [
-            ("floorplan", "NEW FROM FLOORPLAN", "DXF • JPG • PDF"),
+            ("floorplan", "NEW FROM FLOORPLAN", "DXF • IMG • PDF"),
             ("blank", "NEW BLANK GRID", None),
             ("open", "OPEN PROJECT (.JSON)", None),
         ]
@@ -1058,6 +1125,7 @@ class MainMenuState(ProgramState):
                 if icon_rect.right + 14 + lbl_surf.get_width() + 12 + tag_surf.get_width() <= rect.right - 14:
                     screen.blit(tag_surf, (rect.right - 14 - tag_surf.get_width(), rect.centery - tag_surf.get_height() // 2))
 
+        self._draw_workflow_box(screen, layout)
         self._draw_recent_panel(screen, layout)
         self._draw_pixel_cluster(screen, layout)
         self._draw_status_bar(screen, layout)
