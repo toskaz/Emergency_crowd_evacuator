@@ -1,10 +1,12 @@
 {
-  "cluster_version": 2,
+  "same_height_for_all": true,
   "floors": [
     {
       "floor_id": 0,
       "width": 73,
       "height": 93,
+      "cell_size_m": 0.6,
+      "floor_height_m": 3.0,
       "cells": [
         [
           0,
@@ -6987,6 +6989,8 @@
       "floor_id": 1,
       "width": 73,
       "height": 93,
+      "cell_size_m": 0.6,
+      "floor_height_m": 3.0,
       "cells": [
         [
           0,
@@ -13970,21 +13974,21 @@
     [
       [
         0,
-        210
+        342
       ],
       [
         1,
-        210
+        342
       ]
     ],
     [
       [
         0,
-        211
+        343
       ],
       [
         1,
-        209
+        341
       ]
     ]
   ]

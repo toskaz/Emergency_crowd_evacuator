@@ -5,7 +5,6 @@ from controls.action import Action
 from controls.drone_assignment import calculate_drone_assignments
 from graph_approach.navigation_graphx import NavigationGraphx
 from grids.cluster import ClusterType, StairCluster
-from grids.cluster_grid import CLUSTERING_VERSION, ClusterGrid
 from grids.floor import Floor
 from grids.grid import Grid
 from grids.map_grid import Map_Grid
@@ -110,13 +109,12 @@ class Grid_World:
                 "floor_id": floor_id,
                 "width": floor.map_grid.width,
                 "height": floor.map_grid.height,
-                "cell_size_m": getattr(floor, "cell_size_m", 0.6),
-                "floor_height_m": getattr(floor, "floor_height_m", 3.0),
+                "cell_size_m": floor.cell_size_m,
+                "floor_height_m": floor.floor_height_m,
                 "cells": cells,
             }
-            plan_ref = getattr(floor, "plan_reference", None)
-            if plan_ref:
-                floor_entry["plan_reference"] = plan_ref
+            if floor.plan_reference:
+                floor_entry["plan_reference"] = floor.plan_reference
             floors.append(floor_entry)
 
         stair_links = []
@@ -134,15 +132,14 @@ class Grid_World:
                 stair_links.append([list(source_node), list(target_node)])
 
         return {
-            "cluster_version": CLUSTERING_VERSION,
-            "same_height_for_all": getattr(self, "same_height_for_all", True),
+            "same_height_for_all": self.same_height_for_all,
             "floors": floors,
             "stair_links": stair_links,
         }
 
     def from_dict(self, data):
         self.floors = {}
-        self.same_height_for_all = data.get("same_height_for_all", True)
+        self.same_height_for_all = data["same_height_for_all"]
         self.pending_stair_endpoint = None
         self.stair_link_error = None
         self.stair_link_notice = None
@@ -155,16 +152,13 @@ class Grid_World:
             floor_id = floor_data["floor_id"]
             width = floor_data["width"]
             height = floor_data["height"]
-            cell_size_m = floor_data.get("cell_size_m", 0.6)
-            floor_height_m = floor_data.get("floor_height_m", 3.0)
             map_grid = Map_Grid(width, height, CellType.EMPTY)
-            map_grid.cell_size_m = cell_size_m
+            map_grid.cell_size_m = floor_data["cell_size_m"]
+            map_grid.plan_reference = floor_data.get("plan_reference")
             for y, row in enumerate(floor_data["cells"]):
                 for x, cell_value in enumerate(row):
                     map_grid.set(x, y, CellType(cell_value))
-            floor = Floor(floor_id, map_grid, floor_height_m=floor_height_m)
-            floor.cell_size_m = cell_size_m
-            floor.plan_reference = floor_data.get("plan_reference")
+            floor = Floor(floor_id, map_grid, floor_height_m=floor_data["floor_height_m"])
             self.floors[floor_id] = floor
 
         if self.floors:
@@ -172,25 +166,9 @@ class Grid_World:
 
         self.rebuild_map_data()
 
-        legacy_stair_nodes = None
-        if data.get("cluster_version", 1) < CLUSTERING_VERSION and data.get("stair_links"):
-            legacy_stair_nodes = {}
-            for floor_id, floor in self.floors.items():
-                legacy = ClusterGrid(floor.map_grid, include_doors=False)
-                for cluster_id, cluster in enumerate(legacy.clusters):
-                    if cluster.type is ClusterType.STAIRS:
-                        legacy_stair_nodes[(floor_id, cluster_id)] = self.stair_cluster_at(
-                            floor_id, *cluster.cells[0]
-                        )
-
-        for source_list, target_list in data.get("stair_links", []):
+        for source_list, target_list in data["stair_links"]:
             source_node = tuple(source_list)
             target_node = tuple(target_list)
-            if legacy_stair_nodes is not None:
-                source_node = legacy_stair_nodes.get(source_node)
-                target_node = legacy_stair_nodes.get(target_node)
-                if source_node is None or target_node is None:
-                    continue
             source_cluster = self._get_stair_cluster(source_node)
             target_cluster = self._get_stair_cluster(target_node)
             if source_cluster is not None and target_cluster is not None:

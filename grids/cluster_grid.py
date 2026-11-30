@@ -6,22 +6,20 @@ from map.cell import CellType
 from utils.config import cluster_size
 
 
-MAX_DOOR_CLUSTER_SIZE = 4
-CLUSTERING_VERSION = 2
+DOOR_CLUSTER_SIZE = 3
 CARDINAL_NEIGHBORS = ((1, 0), (-1, 0), (0, 1), (0, -1))
 
 
 class ClusterGrid:
-    def __init__(self, grid, *, include_doors=True):
+    def __init__(self, grid):
         self.grid = Grid(grid.width, grid.height)
         self.clusters = []
         self.adjacent_cluster_pairs = set()
         self.doorway_count = 0
-        self.build(grid, include_doors=include_doors)
+        self.build(grid)
 
-    def build(self, grid, *, include_doors=True):
-        if include_doors:
-            self.add_door_sectors(grid)
+    def build(self, grid):
+        self.add_door_sectors(grid)
         cluster_width = 2 * cluster_size + 1
 
         for block_y in range(0, grid.height, cluster_width):
@@ -51,23 +49,25 @@ class ClusterGrid:
 
     def add_door_sectors(self, grid):
         candidates = set()
-        spans = {}
+        door_size = DOOR_CLUSTER_SIZE
+        boundaries = (CellType.WALL, CellType.EXIT, CellType.STAIRS)
 
         def collect_spans(line):
             opening = []
-            starts_at_wall = False
+            start = None
             for x, y in line:
-                if grid.get(x, y) == CellType.WALL:
-                    if starts_at_wall and 0 < len(opening) <= MAX_DOOR_CLUSTER_SIZE:
-                        for cell in opening:
-                            if grid.get(*cell) in (CellType.EXIT, CellType.STAIRS):
-                                continue
-                            candidates.add(cell)
-                            spans[cell] = min(spans.get(cell, len(opening)), len(opening))
-                    opening = []
-                    starts_at_wall = True
-                else:
+                end = grid.get(x, y)
+                if end not in boundaries:
                     opening.append((x, y))
+                    continue
+
+                if len(opening) == door_size and (
+                    (start == CellType.WALL and end in (CellType.WALL, CellType.EXIT))
+                    or (start == CellType.EXIT and end == CellType.WALL)
+                ):
+                    candidates.update(opening)
+                opening.clear()
+                start = end
 
         for y in range(grid.height):
             collect_spans((x, y) for x in range(grid.width))
@@ -92,16 +92,15 @@ class ClusterGrid:
 
             doorway_id = self.doorway_count
             self.doorway_count += 1
-            doorway_width = min(spans[cell] for cell in component)
             origin_x = min(x for x, _ in component)
             origin_y = min(y for _, y in component)
             for x, y in sorted(component, key=lambda cell: (cell[1], cell[0])):
                 if self.grid.get(x, y) is not None:
                     continue
-                left = origin_x + (x - origin_x) // MAX_DOOR_CLUSTER_SIZE * MAX_DOOR_CLUSTER_SIZE
-                top = origin_y + (y - origin_y) // MAX_DOOR_CLUSTER_SIZE * MAX_DOOR_CLUSTER_SIZE
+                left = origin_x + (x - origin_x) // door_size * door_size
+                top = origin_y + (y - origin_y) // door_size * door_size
                 cluster_id = self._add_cluster(ClusterType.DOOR)
-                self.clusters[cluster_id].width = doorway_width
+                self.clusters[cluster_id].width = door_size
                 self.clusters[cluster_id].doorway_id = doorway_id
                 self.grid.set(x, y, cluster_id)
                 pending = deque([(x, y)])
@@ -112,8 +111,8 @@ class ClusterGrid:
                         neighbor = (cell_x + dx, cell_y + dy)
                         if (
                             neighbor in component
-                            and left <= neighbor[0] < left + MAX_DOOR_CLUSTER_SIZE
-                            and top <= neighbor[1] < top + MAX_DOOR_CLUSTER_SIZE
+                            and left <= neighbor[0] < left + door_size
+                            and top <= neighbor[1] < top + door_size
                             and self.grid.get(*neighbor) is None
                         ):
                             self.grid.set(*neighbor, cluster_id)

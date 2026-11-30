@@ -14,7 +14,7 @@ drone_wall_cost = 2.0
 drone_max_pacing_wait = 30
 drone_visible_evacuee_target = 6
 
-cluster_size = 3
+cluster_size = 2  # Radius of a normal cluster, giving a 5x5 block.
 
 drone_vision_radius = 8
 evacuee_vision_radius = 10

@@ -1,5 +1,4 @@
 {
-  "cluster_version": 2,
   "same_height_for_all": true,
   "floors": [
     {
@@ -21511,11 +21510,11 @@
     [
       [
         0,
-        440
+        543
       ],
       [
         1,
-        445
+        575
       ]
     ]
   ]
