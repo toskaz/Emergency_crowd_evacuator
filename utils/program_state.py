@@ -53,6 +53,13 @@ from utils.ui_dialogs import (
     DxfLayersDialog,
     NoticeDialog,
 )
+from utils.recent_projects import (
+    extract_project_preview,
+    format_file_size,
+    format_last_opened,
+    load_recent_projects,
+    record_recent_project,
+)
 
 MENU_WINDOW_SIZE = (1280, 800)
 CALIBRATION_WINDOW_SIZE = (1280, 800)
@@ -123,6 +130,7 @@ def _save_project(context):
     data = context.simulation.grid_world.to_dict()
     with open(path, "w", encoding="utf-8") as f:
         json.dump(data, f, indent=2)
+    record_recent_project(path)
     logger.info("Project saved to %s", path)
 
 
@@ -346,6 +354,12 @@ class MainMenuState(ProgramState):
         self._logo_loaded = False
         self._hovered_cta = None
         self._cta_rects = {}
+        self._recent_projects = []
+        self._recent_row_rects = []
+        self._selected_recent_idx = None
+        self._hovered_recent_idx = None
+        self._preview_cache = {}
+        self._layout = {}
 
     def enter(self, program):
         program.simulation = None
@@ -356,11 +370,16 @@ class MainMenuState(ProgramState):
         program.link_stairs_mode = False
         self._notice_dialog = None
         self._hovered_cta = None
+        self._hovered_recent_idx = None
+        self._preview_cache = {}
+        self._recent_projects = load_recent_projects(max_items=8)
+        self._selected_recent_idx = 0 if self._recent_projects else None
         self._rebuild_ui(program)
 
     def _rebuild_ui(self, program):
         if program.ui_manager is not None:
             program.ui_manager.clear_and_reset()
+        self._preview_cache = {}
         self._compute_layout(program.screen.get_size())
 
     def _compute_layout(self, screen_size):
@@ -387,7 +406,43 @@ class MainMenuState(ProgramState):
             "open": pygame.Rect(left_x, btn_start_y + (btn_h + btn_gap) * 2, left_w, btn_h),
         }
 
-        return {
+        panel_rect = pygame.Rect(right_x, top_y, right_w, content_h)
+        panel_header_rect = pygame.Rect(right_x, top_y, right_w, 42)
+        body_pad = 14
+        body_rect = pygame.Rect(
+            panel_rect.x + body_pad,
+            panel_header_rect.bottom + body_pad,
+            panel_rect.w - body_pad * 2,
+            panel_rect.bottom - panel_header_rect.bottom - body_pad * 2,
+        )
+        inner_gap = 14
+        list_w = int((body_rect.w - inner_gap) * 0.52)
+        preview_w = body_rect.w - inner_gap - list_w
+        list_rect = pygame.Rect(body_rect.x, body_rect.y, list_w, body_rect.h)
+        preview_outer_rect = pygame.Rect(list_rect.right + inner_gap, body_rect.y, preview_w, body_rect.h)
+        caption_h = 56
+        preview_box_rect = pygame.Rect(
+            preview_outer_rect.x,
+            preview_outer_rect.y,
+            preview_outer_rect.w,
+            max(80, preview_outer_rect.h - caption_h),
+        )
+        preview_caption_rect = pygame.Rect(
+            preview_outer_rect.x,
+            preview_box_rect.bottom,
+            preview_outer_rect.w,
+            caption_h,
+        )
+
+        row_h = 56
+        row_gap = 8
+        max_rows = max(1, (list_rect.h + row_gap) // (row_h + row_gap))
+        self._recent_row_rects = [
+            pygame.Rect(list_rect.x, list_rect.y + i * (row_h + row_gap), list_rect.w, row_h)
+            for i in range(min(len(self._recent_projects), max_rows))
+        ]
+
+        self._layout = {
             "screen_w": screen_w,
             "screen_h": screen_h,
             "pad_x": pad_x,
@@ -398,7 +453,14 @@ class MainMenuState(ProgramState):
             "right_x": right_x,
             "right_w": right_w,
             "content_h": content_h,
+            "panel_rect": panel_rect,
+            "panel_header_rect": panel_header_rect,
+            "list_rect": list_rect,
+            "preview_outer_rect": preview_outer_rect,
+            "preview_box_rect": preview_box_rect,
+            "preview_caption_rect": preview_caption_rect,
         }
+        return self._layout
 
     def exit(self, program):
         if getattr(self, "_notice_dialog", None) is not None:
@@ -407,7 +469,9 @@ class MainMenuState(ProgramState):
         if program.ui_manager is not None:
             program.ui_manager.clear_and_reset()
         self._cta_rects = {}
+        self._recent_row_rects = []
         self._hovered_cta = None
+        self._hovered_recent_idx = None
 
     def _action_new_from_floorplan(self, program):
         path = _open_file_dialog(
@@ -436,8 +500,18 @@ class MainMenuState(ProgramState):
             self._open_project_path(program, path)
 
     def _open_project_path(self, program, path):
-        with open(path, "r", encoding="utf-8") as f:
-            data = json.load(f)
+        try:
+            with open(path, "r", encoding="utf-8") as f:
+                data = json.load(f)
+        except (OSError, json.JSONDecodeError) as exc:
+            logger.warning("Failed to open project %s: %s", path, exc)
+            self._notice_dialog = NoticeDialog(
+                program.ui_manager,
+                "Open Project Failed",
+                f"Could not read project file:\n{path}",
+            )
+            return
+        record_recent_project(path)
         program.initialize_world_from_dict(data, project_path=path)
         program.transition_to(EditorState())
 
@@ -451,6 +525,7 @@ class MainMenuState(ProgramState):
     def handle_mouse_motion(self, program, event):
         if getattr(self, "_notice_dialog", None) is not None:
             self._hovered_cta = None
+            self._hovered_recent_idx = None
             return
         pos = event.pos
         hovered = None
@@ -459,6 +534,14 @@ class MainMenuState(ProgramState):
                 hovered = key
                 break
         self._hovered_cta = hovered
+
+        hovered_recent = None
+        for idx, rect in enumerate(self._recent_row_rects):
+            if rect.collidepoint(pos):
+                hovered_recent = idx
+                self._selected_recent_idx = idx
+                break
+        self._hovered_recent_idx = hovered_recent
 
     def handle_mouse(self, program, event):
         if getattr(self, "_notice_dialog", None) is not None:
@@ -472,6 +555,12 @@ class MainMenuState(ProgramState):
             self._action_new_blank_grid(program)
         elif self._cta_rects.get("open") and self._cta_rects["open"].collidepoint(pos):
             self._action_open_project(program)
+        else:
+            for idx, rect in enumerate(self._recent_row_rects):
+                if rect.collidepoint(pos) and idx < len(self._recent_projects):
+                    self._selected_recent_idx = idx
+                    self._open_project_path(program, self._recent_projects[idx]["path"])
+                    return
 
     def handle_key_event(self, program, key):
         pass
@@ -540,6 +629,192 @@ class MainMenuState(ProgramState):
             screen.blit(surf, (x, y))
             y += line_h
         return y
+
+    def _truncate_text(self, text, font, max_w):
+        if font.size(text)[0] <= max_w:
+            return text
+        ellipsis = "..."
+        trimmed = text
+        while trimmed and font.size(trimmed + ellipsis)[0] > max_w:
+            trimmed = trimmed[:-1]
+        return (trimmed + ellipsis) if trimmed else ellipsis
+
+    def _get_project_preview_data(self, path, box_w, box_h):
+        cache_key = (path, box_w, box_h)
+        if cache_key in self._preview_cache:
+            return self._preview_cache[cache_key]
+
+        meta = extract_project_preview(path)
+        if meta is None:
+            self._preview_cache[cache_key] = (None, None)
+            return None, None
+
+        surf = pygame.Surface((max(1, box_w), max(1, box_h)))
+        surf.fill((16, 18, 22))
+
+        grid_step = 24
+        for gx in range(0, box_w, grid_step):
+            pygame.draw.line(surf, (24, 27, 32), (gx, 0), (gx, box_h), 1)
+        for gy in range(0, box_h, grid_step):
+            pygame.draw.line(surf, (24, 27, 32), (0, gy), (box_w, gy), 1)
+
+        cells = meta.get("cells") or []
+        grid_w = meta.get("width") or 0
+        grid_h = meta.get("height") or 0
+        if cells and grid_w > 0 and grid_h > 0:
+            pad = 16
+            avail_w = max(1, box_w - pad * 2)
+            avail_h = max(1, box_h - pad * 2)
+            cell_px = min(avail_w / grid_w, avail_h / grid_h)
+            draw_w = grid_w * cell_px
+            draw_h = grid_h * cell_px
+            ox = (box_w - draw_w) / 2.0
+            oy = (box_h - draw_h) / 2.0
+
+            pygame.draw.rect(
+                surf,
+                (38, 43, 50),
+                pygame.Rect(int(ox) - 1, int(oy) - 1, int(draw_w) + 2, int(draw_h) + 2),
+                1,
+            )
+
+            px_size = max(1, int(cell_px + 0.99))
+            for r_idx, row in enumerate(cells):
+                if not isinstance(row, list):
+                    continue
+                py = int(oy + r_idx * cell_px)
+                for c_idx, val in enumerate(row):
+                    if val == 0:
+                        continue
+                    px = int(ox + c_idx * cell_px)
+                    if val == 1:
+                        col = (198, 204, 212)   # WALL
+                    elif val == 2:
+                        col = self.SIGNAL_GREEN   # EXIT
+                    elif val == 5:
+                        col = (56, 189, 248)    # STAIRS
+                    elif val == 3:
+                        col = (250, 204, 21)    # EVACUEE
+                    elif val == 4:
+                        col = (244, 63, 94)     # DRONE
+                    else:
+                        continue
+                    pygame.draw.rect(surf, col, pygame.Rect(px, py, px_size, px_size))
+
+        self._preview_cache[cache_key] = (surf, meta)
+        return surf, meta
+
+    def _draw_recent_panel(self, screen, layout):
+        panel_rect = layout["panel_rect"]
+        header_rect = layout["panel_header_rect"]
+        list_rect = layout["list_rect"]
+        preview_outer_rect = layout["preview_outer_rect"]
+        preview_box_rect = layout["preview_box_rect"]
+        preview_caption_rect = layout["preview_caption_rect"]
+
+        pygame.draw.rect(screen, self.BG_CARD, panel_rect, border_radius=0)
+        pygame.draw.rect(screen, self.BORDER_BLACK, panel_rect, 2, border_radius=0)
+
+        pygame.draw.rect(screen, self.SIGNAL_GREEN, header_rect, border_radius=0)
+        pygame.draw.rect(screen, self.BORDER_BLACK, header_rect, 2, border_radius=0)
+        hdr_font = get_font(14, bold=True)
+        hdr_surf = hdr_font.render("RECENT PROJECTS & ACTIVITY", True, self.TEXT_BLACK)
+        screen.blit(hdr_surf, (header_rect.x + 14, header_rect.centery - hdr_surf.get_height() // 2))
+
+        item_title_font = get_font(13, bold=True)
+        item_meta_font = get_font(11, mono=True)
+        empty_title_font = get_font(13, bold=True)
+        empty_sub_font = get_font(12)
+
+        if not self._recent_projects:
+            pygame.draw.rect(screen, (24, 27, 32), list_rect, border_radius=0)
+            pygame.draw.rect(screen, self.BORDER_BLACK, list_rect, 1, border_radius=0)
+            msg1 = empty_title_font.render("NO RECENT PROJECTS", True, self.TEXT_WHITE)
+            msg2 = empty_sub_font.render("Open a .json project to populate history.", True, self.TEXT_MUTED)
+            screen.blit(msg1, (list_rect.centerx - msg1.get_width() // 2, list_rect.centery - 18))
+            screen.blit(msg2, (list_rect.centerx - msg2.get_width() // 2, list_rect.centery + 4))
+        else:
+            for idx, rect in enumerate(self._recent_row_rects):
+                item = self._recent_projects[idx]
+                is_selected = idx == self._selected_recent_idx
+                is_hovered = idx == self._hovered_recent_idx
+                row_bg = self.BG_CARD_HOVER if (is_hovered or is_selected) else (24, 27, 32)
+                row_border = self.SIGNAL_GREEN if is_hovered else self.BORDER_BLACK
+
+                pygame.draw.rect(screen, row_bg, rect, border_radius=0)
+                pygame.draw.rect(screen, row_border, rect, 2 if is_hovered else 1, border_radius=0)
+
+                if is_selected or is_hovered:
+                    accent = pygame.Rect(rect.x, rect.y, 4, rect.h)
+                    pygame.draw.rect(screen, self.SIGNAL_GREEN, accent, border_radius=0)
+
+                name_txt = self._truncate_text(item["filename"].upper(), item_title_font, rect.w - 22)
+                name_col = self.SIGNAL_GREEN if is_hovered else self.TEXT_WHITE
+                name_surf = item_title_font.render(name_txt, True, name_col)
+                screen.blit(name_surf, (rect.x + 12, rect.y + 10))
+
+                date_str = format_last_opened(item.get("last_opened", ""))
+                size_str = format_file_size(item.get("size_bytes", 0))
+                meta_txt = self._truncate_text(f"{date_str}  |  {size_str}", item_meta_font, rect.w - 22)
+                meta_surf = item_meta_font.render(meta_txt, True, self.TEXT_MUTED)
+                screen.blit(meta_surf, (rect.x + 12, rect.y + 32))
+
+        pygame.draw.rect(screen, (16, 18, 22), preview_box_rect, border_radius=0)
+
+        selected_item = None
+        if (
+            self._selected_recent_idx is not None
+            and 0 <= self._selected_recent_idx < len(self._recent_projects)
+        ):
+            selected_item = self._recent_projects[self._selected_recent_idx]
+
+        preview_surf = None
+        preview_meta = None
+        if selected_item is not None:
+            preview_surf, preview_meta = self._get_project_preview_data(
+                selected_item["path"],
+                preview_box_rect.w,
+                preview_box_rect.h,
+            )
+
+        if preview_surf is not None:
+            screen.blit(preview_surf, preview_box_rect.topleft)
+        else:
+            ph_font = get_font(12, bold=True)
+            ph_sub_font = get_font(11, mono=True)
+            ph1 = ph_font.render("2D SCHEMATIC PREVIEW", True, self.TEXT_MUTED)
+            ph2 = ph_sub_font.render("NO PROJECT SELECTED", True, (96, 102, 112))
+            screen.blit(ph1, (preview_box_rect.centerx - ph1.get_width() // 2, preview_box_rect.centery - 14))
+            screen.blit(ph2, (preview_box_rect.centerx - ph2.get_width() // 2, preview_box_rect.centery + 6))
+
+        pygame.draw.rect(screen, self.BORDER_BLACK, preview_caption_rect, border_radius=0)
+        cap_title_font = get_font(12, bold=True)
+        cap_meta_font = get_font(11, mono=True)
+
+        if preview_meta is not None and selected_item is not None:
+            cap_name = self._truncate_text(
+                preview_meta["filename"].upper(),
+                cap_title_font,
+                preview_caption_rect.w - 20,
+            )
+            cap_name_surf = cap_title_font.render(cap_name, True, self.TEXT_WHITE)
+            screen.blit(cap_name_surf, (preview_caption_rect.x + 10, preview_caption_rect.y + 8))
+
+            dims = f"{preview_meta['width']}x{preview_meta['height']}"
+            floors = preview_meta["floor_count"]
+            exits = preview_meta["exits"]
+            stairs = preview_meta["stairs"]
+            cap_stats = f"{dims}  |  {floors}F  |  {exits} EXITS  |  {stairs} STAIRS"
+            cap_stats = self._truncate_text(cap_stats, cap_meta_font, preview_caption_rect.w - 20)
+            cap_stats_surf = cap_meta_font.render(cap_stats, True, self.SIGNAL_GREEN)
+            screen.blit(cap_stats_surf, (preview_caption_rect.x + 10, preview_caption_rect.y + 30))
+        else:
+            cap_empty_surf = cap_title_font.render("PREVIEW UNAVAILABLE", True, self.TEXT_MUTED)
+            screen.blit(cap_empty_surf, (preview_caption_rect.x + 10, preview_caption_rect.y + 8))
+            cap_hint_surf = cap_meta_font.render("SELECT OR OPEN A .JSON PROJECT", True, (110, 115, 125))
+            screen.blit(cap_hint_surf, (preview_caption_rect.x + 10, preview_caption_rect.y + 30))
+
+        pygame.draw.rect(screen, self.BORDER_BLACK, preview_outer_rect, 2, border_radius=0)
 
     def render(self, program):
         screen = program.screen
@@ -618,6 +893,8 @@ class MainMenuState(ProgramState):
 
             lbl_surf = btn_font.render(label, True, text_col)
             screen.blit(lbl_surf, (icon_rect.right + 14, rect.centery - lbl_surf.get_height() // 2))
+
+        self._draw_recent_panel(screen, layout)
 
     def status_lines(self, context):
         return ["State: main_menu"]
