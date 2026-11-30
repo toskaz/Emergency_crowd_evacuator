@@ -833,8 +833,7 @@ class MainMenuState(ProgramState):
             dims = f"{preview_meta['width']}x{preview_meta['height']}"
             floors = preview_meta["floor_count"]
             exits = preview_meta["exits"]
-            stairs = preview_meta["stairs"]
-            cap_stats = f"{dims}  |  {floors}F  |  {exits} EXITS  |  {stairs} STAIRS"
+            cap_stats = f"{dims}  |  {floors}F  |  {exits} EXITS"
             cap_stats = self._truncate_text(cap_stats, cap_meta_font, preview_caption_rect.w - 20)
             cap_stats_surf = cap_meta_font.render(cap_stats, True, self.SIGNAL_GREEN)
             screen.blit(cap_stats_surf, (preview_caption_rect.x + 10, preview_caption_rect.y + 34))
@@ -959,14 +958,6 @@ class MainMenuState(ProgramState):
         left_surf = mono_font.render("ARIADNE // READY", True, status_text_col)
         screen.blit(left_surf, (dot_rect.right + 8, bar_rect.centery - left_surf.get_height() // 2))
 
-        # Center: drag-and-drop hint
-        center_surf = mono_font.render(
-            "[DRAG & DROP DXF, PDF, PNG OR JSON HERE TO OPEN]",
-            True,
-            self.SIGNAL_GREEN,
-        )
-        screen.blit(center_surf, (screen_w // 2 - center_surf.get_width() // 2, bar_rect.centery - center_surf.get_height() // 2))
-
         # Right: keyboard shortcuts
         right_surf = mono_font.render("[F] FLOORPLAN  [N] BLANK  [O] OPEN", True, status_text_col)
         screen.blit(right_surf, (screen_w - pad - right_surf.get_width(), bar_rect.centery - right_surf.get_height() // 2))
@@ -1039,23 +1030,18 @@ class MainMenuState(ProgramState):
 
         # Left Column: Stacked Sharp CTA Buttons
         cta_specs = [
-            ("floorplan", "NEW FROM FLOORPLAN", True),
-            ("blank", "NEW BLANK GRID", False),
-            ("open", "OPEN PROJECT (.JSON)", False),
+            ("floorplan", "NEW FROM FLOORPLAN", "DXF • JPG • PDF"),
+            ("blank", "NEW BLANK GRID", None),
+            ("open", "OPEN PROJECT (.JSON)", None),
         ]
-        for key, label, is_primary in cta_specs:
+        tag_font = get_font(12, mono=True)
+        for key, label, fmt_tag in cta_specs:
             rect = self._cta_rects[key]
             is_hovered = self._hovered_cta == key
-            if is_primary:
-                bg_col = self.SIGNAL_GREEN_HOVER if is_hovered else self.SIGNAL_GREEN
-                border_col = self.BORDER_BLACK
-                text_col = self.TEXT_BLACK
-                icon_col = self.TEXT_BLACK
-            else:
-                bg_col = self.BG_CARD_HOVER if is_hovered else self.BG_CARD
-                border_col = self.SIGNAL_GREEN if is_hovered else self.BORDER_BLACK
-                text_col = self.TEXT_WHITE
-                icon_col = self.SIGNAL_GREEN if is_hovered else self.TEXT_WHITE
+            bg_col = self.BG_CARD_HOVER if is_hovered else self.BG_CARD
+            border_col = self.SIGNAL_GREEN if is_hovered else self.BORDER_BLACK
+            text_col = self.TEXT_WHITE
+            icon_col = self.SIGNAL_GREEN if is_hovered else self.TEXT_WHITE
 
             pygame.draw.rect(screen, bg_col, rect, border_radius=0)
             pygame.draw.rect(screen, border_col, rect, 2, border_radius=0)
@@ -1065,6 +1051,12 @@ class MainMenuState(ProgramState):
 
             lbl_surf = btn_font.render(label, True, text_col)
             screen.blit(lbl_surf, (icon_rect.right + 14, rect.centery - lbl_surf.get_height() // 2))
+
+            if fmt_tag:
+                tag_col = self.SIGNAL_GREEN if is_hovered else (154, 160, 172)
+                tag_surf = tag_font.render(fmt_tag, True, tag_col)
+                if icon_rect.right + 14 + lbl_surf.get_width() + 12 + tag_surf.get_width() <= rect.right - 14:
+                    screen.blit(tag_surf, (rect.right - 14 - tag_surf.get_width(), rect.centery - tag_surf.get_height() // 2))
 
         self._draw_recent_panel(screen, layout)
         self._draw_pixel_cluster(screen, layout)
