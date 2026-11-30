@@ -132,17 +132,13 @@ class ProgramContext:
             active_floor.view_camera_offset_x = int(getattr(config, "camera_offset_x", 0))
             active_floor.view_camera_offset_y = int(getattr(config, "camera_offset_y", 0))
             
-    def toggle_drone_policy(self):
+    def select_drone_policy(self, *, use_model):
         options = self.simulation_options
         self.drone_mode_notice = ""
-        if options.rl_drones:
-            options.rl_drones = False
-            self.drone_controller.reset()
-            return
-        if self.rl_drone_controller is None:
+        if use_model and self.rl_drone_controller is None:
             if not Path(drone_model_path).is_file():
-                self.drone_mode_notice = "Notice: Train and save models/bestModelDNQNEW.pt before selecting DQN drones."
-                return
+                self.drone_mode_notice = "Error: The DQN model file is missing."
+                return False
             from controls.drone_dqn import DQNDroneController
 
             controller = DQNDroneController(training=False)
@@ -151,12 +147,14 @@ class ProgramContext:
                     raise ValueError("Incompatible drone observations")
             except (ValueError, RuntimeError, KeyError, OSError, EOFError, pickle.UnpicklingError):
                 logger.exception("Could not load DQN drone checkpoint")
-                self.drone_mode_notice = "Notice: The DQN drone model is incompatible or unreadable."
-                return
+                self.drone_mode_notice = "Error: The DQN model is incompatible or unreadable."
+                return False
             self.rl_drone_controller = controller
-        self.rl_drone_controller.reset()
+        controller = self.rl_drone_controller if use_model else self.drone_controller
+        controller.reset()
         options.autonomous_drones = True
-        options.rl_drones = True
+        options.rl_drones = use_model
+        return True
 
     def autonomous_drone_actions(self):
         controller = self.rl_drone_controller if self.simulation_options.rl_drones else self.drone_controller

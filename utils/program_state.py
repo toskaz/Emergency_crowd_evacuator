@@ -3757,7 +3757,6 @@ class SimulationRunningState(ProgramState):
     can_pan = True
     render_options_enabled = True
     floor_switch_enabled = True
-    key_bindings = ("L: Toggle A* / DQN drones",)
 
     def __init__(self):
         super().__init__()
@@ -3782,6 +3781,8 @@ class SimulationRunningState(ProgramState):
 
     def enter(self, program):
         if program.simulation and not program.simulation.started:
+            program.drone_mode_notice = ""
+            program.simulation_options.autonomous_drones = True
             program.simulation.start()
         if not getattr(program, "drone_routes", None):
             program.plan_drone_routes()
@@ -4057,8 +4058,6 @@ class SimulationRunningState(ProgramState):
             program.transition_to(ResultsState())
         elif key == pygame.K_f:
             program.simulation_options.autonomous_drones = not program.simulation_options.autonomous_drones
-        elif key == pygame.K_l:
-            program.toggle_drone_policy()
         elif key == pygame.K_r:
             if program.simulation:
                 program.simulation.grid_world.clear_temporary_walls()
@@ -4222,6 +4221,7 @@ class SimulationPausedState(ProgramState):
         self._btn_toggle_heatmap = None
         self._btn_finish = None
         self._routing_dropdown = None
+        self.drone_policy_dropdown = None
         self._speed_buttons = {}
 
     def enter(self, program):
@@ -4300,12 +4300,21 @@ class SimulationPausedState(ProgramState):
         gap = 4
         opts = program.view_options
 
+        configuring = program.simulation is not None and not program.simulation.started
         self._btn_hazard = pygame_gui.elements.UIButton(
-            pygame.Rect(tool_x, 270, tool_w, 30),
+            pygame.Rect(tool_x, 270, btn_w_half if configuring else tool_w, 30),
             "Place Hazards (M)",
             manager=program.ui_manager,
             object_id="#tool_btn",
         )
+        self.drone_policy_dropdown = None
+        if configuring:
+            self.drone_policy_dropdown = pygame_gui.elements.UIDropDownMenu(
+                options_list=["A*", "DQN Model"],
+                starting_option="DQN Model" if program.simulation_options.rl_drones else "A*",
+                relative_rect=pygame.Rect(tool_x + btn_w_half + gap, 270, btn_w_half, 30),
+                manager=program.ui_manager,
+            )
 
         y = 338
         self._btn_toggle_clusters = pygame_gui.elements.UIButton(
@@ -4415,8 +4424,6 @@ class SimulationPausedState(ProgramState):
         if event.ui_element == self._save_btn:
             _save_project(program)
         elif event.ui_element == self._btn_resume:
-            if program.simulation and not program.simulation.started:
-                program.simulation.start()
             program.transition_to(SimulationRunningState())
         elif event.ui_element == self._btn_finish:
             program.transition_to(ResultsState())
@@ -4467,6 +4474,11 @@ class SimulationPausedState(ProgramState):
         elif event.type == pygame_gui.UI_DROP_DOWN_MENU_CHANGED and event.ui_element == self._routing_dropdown:
             selected = event.text
             program.set_routing_algorithm(selected)
+        elif (event.type == pygame_gui.UI_DROP_DOWN_MENU_CHANGED
+              and self.drone_policy_dropdown is not None
+              and event.ui_element == self.drone_policy_dropdown):
+            if not program.select_drone_policy(use_model=event.text == "DQN Model"):
+                self._rebuild_ui(program)
         else:
             for val, btn in self._speed_buttons.items():
                 if event.ui_element == btn:
@@ -4484,8 +4496,6 @@ class SimulationPausedState(ProgramState):
 
     def handle_key(self, program, key):
         if key == pygame.K_SPACE:
-            if program.simulation and not program.simulation.started:
-                program.simulation.start()
             program.transition_to(SimulationRunningState())
         elif key == pygame.K_m:
             program.transition_to(SimulationEditorState())

@@ -348,6 +348,9 @@ class Window:
                 pygame.draw.line(screen, (52, 52, 52), (sidebar_x + 16, tools_div_y), (screen_w - 16, tools_div_y), 1)
                 tools_header = self.tiny_font.render("TOOLS", True, (181, 181, 181))
                 screen.blit(tools_header, (sidebar_x + 16, tools_div_y + 8))
+                if context.state.name == "simulation_paused" and context.state.drone_policy_dropdown is not None:
+                    policy_header = self.tiny_font.render("DRONE POLICY", True, (181, 181, 181))
+                    screen.blit(policy_header, (context.state.drone_policy_dropdown.rect.x, tools_div_y + 8))
 
                 opt_div_y = 310
                 pygame.draw.line(screen, (52, 52, 52), (sidebar_x + 16, opt_div_y), (screen_w - 16, opt_div_y), 1)
