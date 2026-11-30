@@ -328,12 +328,24 @@ class ProgramState:
 class MainMenuState(ProgramState):
     name = "main_menu"
 
+    # High-contrast architectural & ISO exit-sign palette
+    BG_CANVAS = (22, 24, 28)       # #16181C
+    BG_CARD = (30, 33, 38)         # #1E2126
+    BG_CARD_HOVER = (38, 42, 49)
+    SIGNAL_GREEN = (0, 235, 23)    # #00EB17
+    SIGNAL_GREEN_HOVER = (45, 248, 64)
+    BORDER_BLACK = (0, 0, 0)       # #000000
+    TEXT_WHITE = (244, 244, 245)
+    TEXT_MUTED = (154, 160, 170)
+    TEXT_BLACK = (0, 0, 0)
+
     def __init__(self):
         super().__init__()
-        self._import_button = None
-        self._blank_button = None
-        self._open_button = None
         self._notice_dialog = None
+        self._logo_surf = None
+        self._logo_loaded = False
+        self._hovered_cta = None
+        self._cta_rects = {}
 
     def enter(self, program):
         program.simulation = None
@@ -342,44 +354,51 @@ class MainMenuState(ProgramState):
         program.view_options.show_plan_overlay = False
         program.drone_routes = {}
         program.link_stairs_mode = False
-        self._import_button = None
-        self._blank_button = None
-        self._open_button = None
         self._notice_dialog = None
+        self._hovered_cta = None
         self._rebuild_ui(program)
 
     def _rebuild_ui(self, program):
         if program.ui_manager is not None:
             program.ui_manager.clear_and_reset()
+        self._compute_layout(program.screen.get_size())
 
-        screen_w, screen_h = program.screen.get_size()
-        card_w = 280
-        card_h = 192
-        gap = 20
-        total_w = card_w * 3 + gap * 2
-        start_x = (screen_w - total_w) // 2
-        cards_y = 236
+    def _compute_layout(self, screen_size):
+        screen_w, screen_h = screen_size
+        pad_x = max(36, int(screen_w * 0.04))
+        top_y = max(36, int(screen_h * 0.065))
+        bottom_bar_h = 36
+        col_gap = max(24, int(screen_w * 0.025))
+        avail_w = max(600, screen_w - 2 * pad_x - col_gap)
+        left_w = max(320, int(avail_w * 0.41))
+        right_w = max(340, avail_w - left_w)
 
-        self._import_button = pygame_gui.elements.UIButton(
-            relative_rect=pygame.Rect(start_x + 18, cards_y + 138, card_w - 36, 36),
-            text="Import Floorplan...",
-            manager=program.ui_manager,
-            object_id="#btn_secondary",
-        )
+        left_x = pad_x
+        right_x = left_x + left_w + col_gap
+        content_h = max(420, screen_h - top_y - bottom_bar_h - 24)
 
-        self._blank_button = pygame_gui.elements.UIButton(
-            relative_rect=pygame.Rect(start_x + card_w + gap + 18, cards_y + 138, card_w - 36, 36),
-            text="Create Blank Map",
-            manager=program.ui_manager,
-            object_id="#btn_secondary",
-        )
+        btn_h = 58
+        btn_gap = 14
+        btn_start_y = top_y + 186
 
-        self._open_button = pygame_gui.elements.UIButton(
-            relative_rect=pygame.Rect(start_x + (card_w + gap) * 2 + 18, cards_y + 138, card_w - 36, 36),
-            text="Open Project (.json)",
-            manager=program.ui_manager,
-            object_id="#btn_secondary",
-        )
+        self._cta_rects = {
+            "floorplan": pygame.Rect(left_x, btn_start_y, left_w, btn_h),
+            "blank": pygame.Rect(left_x, btn_start_y + btn_h + btn_gap, left_w, btn_h),
+            "open": pygame.Rect(left_x, btn_start_y + (btn_h + btn_gap) * 2, left_w, btn_h),
+        }
+
+        return {
+            "screen_w": screen_w,
+            "screen_h": screen_h,
+            "pad_x": pad_x,
+            "top_y": top_y,
+            "bottom_bar_h": bottom_bar_h,
+            "left_x": left_x,
+            "left_w": left_w,
+            "right_x": right_x,
+            "right_w": right_w,
+            "content_h": content_h,
+        }
 
     def exit(self, program):
         if getattr(self, "_notice_dialog", None) is not None:
@@ -387,9 +406,40 @@ class MainMenuState(ProgramState):
             self._notice_dialog = None
         if program.ui_manager is not None:
             program.ui_manager.clear_and_reset()
-        self._import_button = None
-        self._blank_button = None
-        self._open_button = None
+        self._cta_rects = {}
+        self._hovered_cta = None
+
+    def _action_new_from_floorplan(self, program):
+        path = _open_file_dialog(
+            "Select Floorplan",
+            SUPPORTED_FLOORPLAN_FILETYPES,
+        )
+        if path:
+            program.calibrated_floors = []
+            program.simulation = None
+            program.imported_image_path = path
+            program.pending_floor_clone = None
+            program.transition_to(CalibrationState())
+
+    def _action_new_blank_grid(self, program):
+        w, h = 300, 300
+        blank_grid = Map_Grid(w, h)
+        program.initialize_world(blank_grid)
+        program.transition_to(EditorState())
+
+    def _action_open_project(self, program):
+        path = _open_file_dialog(
+            "Open Project",
+            [("JSON files", "*.json")],
+        )
+        if path:
+            self._open_project_path(program, path)
+
+    def _open_project_path(self, program, path):
+        with open(path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        program.initialize_world_from_dict(data, project_path=path)
+        program.transition_to(EditorState())
 
     def handle_ui_event(self, program, event):
         if getattr(self, "_notice_dialog", None) is not None:
@@ -398,35 +448,30 @@ class MainMenuState(ProgramState):
                 self._notice_dialog = None
             return
 
-        if event.ui_element == self._import_button:
-            path = _open_file_dialog(
-                "Select Floorplan",
-                SUPPORTED_FLOORPLAN_FILETYPES,
-            )
-            if path:
-                program.calibrated_floors = []
-                program.simulation = None
-                program.imported_image_path = path
-                program.pending_floor_clone = None
-                program.transition_to(CalibrationState())
+    def handle_mouse_motion(self, program, event):
+        if getattr(self, "_notice_dialog", None) is not None:
+            self._hovered_cta = None
+            return
+        pos = event.pos
+        hovered = None
+        for key, rect in self._cta_rects.items():
+            if rect.collidepoint(pos):
+                hovered = key
+                break
+        self._hovered_cta = hovered
 
-        elif event.ui_element == self._blank_button:
-            w, h = 300, 300
-            blank_grid = Map_Grid(w,h)
-
-            program.initialize_world(blank_grid)
-            program.transition_to(EditorState())
-
-        elif event.ui_element == self._open_button:
-            path = _open_file_dialog(
-                "Open Project",
-                [("JSON files", "*.json")],
-            )
-            if path:
-                with open(path, "r", encoding="utf-8") as f:
-                    data = json.load(f)
-                program.initialize_world_from_dict(data, project_path=path)
-                program.transition_to(EditorState())
+    def handle_mouse(self, program, event):
+        if getattr(self, "_notice_dialog", None) is not None:
+            return
+        if event.button != 1:
+            return
+        pos = event.pos
+        if self._cta_rects.get("floorplan") and self._cta_rects["floorplan"].collidepoint(pos):
+            self._action_new_from_floorplan(program)
+        elif self._cta_rects.get("blank") and self._cta_rects["blank"].collidepoint(pos):
+            self._action_new_blank_grid(program)
+        elif self._cta_rects.get("open") and self._cta_rects["open"].collidepoint(pos):
+            self._action_open_project(program)
 
     def handle_key_event(self, program, key):
         pass
@@ -434,114 +479,145 @@ class MainMenuState(ProgramState):
     def update(self, program):
         pass
 
+    def _get_logo_surface(self):
+        if not self._logo_loaded:
+            self._logo_loaded = True
+            logo_path = Path(__file__).resolve().parent.parent / "logo" / "logoSquare.png"
+            if logo_path.exists():
+                try:
+                    raw = pygame.image.load(str(logo_path)).convert_alpha()
+                    self._logo_surf = pygame.transform.smoothscale(raw, (68, 68))
+                except Exception:
+                    self._logo_surf = None
+        return self._logo_surf
+
+    def _draw_cta_icon(self, screen, kind, rect, color):
+        cx, cy = rect.centerx, rect.centery
+        if kind == "floorplan":
+            # Architectural blueprint/floorplan icon
+            box = pygame.Rect(cx - 10, cy - 9, 20, 18)
+            pygame.draw.rect(screen, color, box, 2)
+            pygame.draw.line(screen, color, (cx - 10, cy), (cx + 1, cy), 2)
+            pygame.draw.line(screen, color, (cx + 1, cy - 9), (cx + 1, cy + 4), 2)
+        elif kind == "blank":
+            # 3x3 grid icon
+            cell = 5
+            gap = 2
+            start_x = cx - (cell * 3 + gap * 2) // 2
+            start_y = cy - (cell * 3 + gap * 2) // 2
+            for r in range(3):
+                for c in range(3):
+                    sq = pygame.Rect(
+                        start_x + c * (cell + gap),
+                        start_y + r * (cell + gap),
+                        cell,
+                        cell,
+                    )
+                    pygame.draw.rect(screen, color, sq, 1)
+        elif kind == "open":
+            # Sharp folder icon
+            tab = pygame.Rect(cx - 10, cy - 8, 8, 4)
+            body = pygame.Rect(cx - 10, cy - 5, 20, 13)
+            pygame.draw.rect(screen, color, tab, 2)
+            pygame.draw.rect(screen, color, body, 2)
+
+    def _draw_wrapped_text(self, screen, text, font, color, x, y, max_w, line_h):
+        words = text.split(" ")
+        lines = []
+        cur = ""
+        for w in words:
+            test = f"{cur} {w}".strip()
+            if font.size(test)[0] <= max_w:
+                cur = test
+            else:
+                if cur:
+                    lines.append(cur)
+                cur = w
+        if cur:
+            lines.append(cur)
+        for line in lines:
+            surf = font.render(line, True, color)
+            screen.blit(surf, (x, y))
+            y += line_h
+        return y
+
     def render(self, program):
         screen = program.screen
-        screen_w, screen_h = screen.get_size()
-        screen.fill((22, 22, 22))
+        layout = self._compute_layout(screen.get_size())
+        screen.fill(self.BG_CANVAS)
 
-        header_font = get_font(34, bold=True)
-        sub_font = get_font(18)
-        card_title_font = get_font(20, bold=True)
-        card_desc_font = get_font(15)
+        left_x = layout["left_x"]
+        left_w = layout["left_w"]
+        top_y = layout["top_y"]
 
-        badge_rect = pygame.Rect(screen_w // 2 - 26, 72, 52, 52)
-        pygame.draw.rect(screen, (29, 44, 67), badge_rect, border_radius=12)
-        pygame.draw.rect(screen, (45, 70, 109), badge_rect, 1, border_radius=12)
-        pygame.draw.polygon(screen, (59, 130, 246), [
-            (badge_rect.centerx - 7, badge_rect.centery - 10),
-            (badge_rect.centerx + 7, badge_rect.centery),
-            (badge_rect.centerx - 7, badge_rect.centery + 10)
-        ])
+        # Left Column: Brand Header (logo without white box + heavy uppercase title + subtitle)
+        logo_surf = self._get_logo_surface()
+        title_font = get_font(42, bold=True)
+        sub_font = get_font(12, bold=True)
+        btn_font = get_font(15, bold=True)
 
-        logo_box = pygame.Rect(screen_w // 2 - 44, 52, 88, 88)
-        pygame.draw.rect(screen, (255, 255, 255), logo_box, border_radius=16)
-
-        logo_path = Path(__file__).resolve().parent.parent / "logo" / "logoSquare.png"
-        if logo_path.exists():
-            logo_img = pygame.image.load(str(logo_path)).convert_alpha()
-            logo_img = pygame.transform.smoothscale(logo_img, (72, 72))
-            screen.blit(logo_img, (logo_box.centerx - 36, logo_box.centery - 36))
+        if logo_surf is not None:
+            screen.blit(logo_surf, (left_x, top_y))
+            title_x = left_x + logo_surf.get_width() + 18
+            title_y = top_y + (logo_surf.get_height() - title_font.get_height()) // 2
         else:
-            badge_rect = pygame.Rect(screen_w // 2 - 26, 72, 52, 52)
-            pygame.draw.rect(screen, (18, 48, 32), badge_rect, border_radius=12)
-            pygame.draw.rect(screen, (28, 82, 54), badge_rect, 1, border_radius=12)
-            pygame.draw.polygon(screen, (34, 139, 84), [
-                (badge_rect.centerx - 7, badge_rect.centery - 10),
-                (badge_rect.centerx + 7, badge_rect.centery),
-                (badge_rect.centerx - 7, badge_rect.centery + 10)
-            ])
+            icon_rect = pygame.Rect(left_x, top_y + 4, 56, 56)
+            pygame.draw.rect(screen, self.SIGNAL_GREEN, icon_rect, 2)
+            pygame.draw.polygon(
+                screen,
+                self.SIGNAL_GREEN,
+                [
+                    (icon_rect.centerx - 8, icon_rect.centery - 12),
+                    (icon_rect.centerx + 10, icon_rect.centery),
+                    (icon_rect.centerx - 8, icon_rect.centery + 12),
+                ],
+            )
+            title_x = left_x + 74
+            title_y = top_y + 8
 
-        title_surf = header_font.render("ARIADNE - Decision-Support System for 2D Evacuation Planning", True, (244, 244, 245))
-        screen.blit(title_surf, (screen_w // 2 - title_surf.get_width() // 2, 142))
+        title_surf = title_font.render("ARIADNE", True, self.TEXT_WHITE)
+        screen.blit(title_surf, (title_x, title_y))
 
-        sub_surf = sub_font.render(
-            "Import a DXF, PDF, or image floorplan, build a grid from scratch, or open a saved project",
-            True,
-            (150, 153, 159),
+        sub_y = top_y + 82
+        self._draw_wrapped_text(
+            screen,
+            "DECISION-SUPPORT SYSTEM FOR 2D EVACUATION PLANNING",
+            sub_font,
+            self.TEXT_MUTED,
+            left_x,
+            sub_y,
+            left_w,
+            18,
         )
-        screen.blit(sub_surf, (screen_w // 2 - sub_surf.get_width() // 2, 182))
 
-        card_w = 280
-        card_h = 192
-        gap = 20
-        total_w = card_w * 3 + gap * 2
-        start_x = (screen_w - total_w) // 2
-        cards_y = 236
-
-        cards_info = [
-            (
-                "New from Floorplan",
-                "DXF  •  PDF  •  PNG / JPG",
-                "Import a DXF, PDF, PNG, or JPG floorplan and calibrate scale.",
-                (43, 43, 43),
-            ),
-            (
-                "New Blank Grid",
-                None,
-                "Start with an empty architectural grid and draw walls, stairs, and exits manually.",
-                (43, 43, 43),
-            ),
-            (
-                "Open Project (.json)",
-                None,
-                "Load an existing multi-floor evacuation map, stair links, and simulation setup.",
-                (43, 43, 43),
-            ),
+        # Left Column: Stacked Sharp CTA Buttons
+        cta_specs = [
+            ("floorplan", "NEW FROM FLOORPLAN", True),
+            ("blank", "NEW BLANK GRID", False),
+            ("open", "OPEN PROJECT (.JSON)", False),
         ]
+        for key, label, is_primary in cta_specs:
+            rect = self._cta_rects[key]
+            is_hovered = self._hovered_cta == key
+            if is_primary:
+                bg_col = self.SIGNAL_GREEN_HOVER if is_hovered else self.SIGNAL_GREEN
+                border_col = self.BORDER_BLACK
+                text_col = self.TEXT_BLACK
+                icon_col = self.TEXT_BLACK
+            else:
+                bg_col = self.BG_CARD_HOVER if is_hovered else self.BG_CARD
+                border_col = self.SIGNAL_GREEN if is_hovered else self.BORDER_BLACK
+                text_col = self.TEXT_WHITE
+                icon_col = self.SIGNAL_GREEN if is_hovered else self.TEXT_WHITE
 
-        tag_font = get_font(11, bold=True)
-        for i, (title, fmt_tag, desc, border_col) in enumerate(cards_info):
-            cx = start_x + i * (card_w + gap)
-            card_rect = pygame.Rect(cx, cards_y, card_w, card_h)
-            pygame.draw.rect(screen, (30, 30, 30), card_rect, border_radius=9)
-            pygame.draw.rect(screen, border_col, card_rect, 1, border_radius=9)
+            pygame.draw.rect(screen, bg_col, rect, border_radius=0)
+            pygame.draw.rect(screen, border_col, rect, 2, border_radius=0)
 
-            t_surf = card_title_font.render(title, True, (240, 240, 242))
-            screen.blit(t_surf, (cx + 18, cards_y + 18))
+            icon_rect = pygame.Rect(rect.x + 16, rect.y + (rect.h - 28) // 2, 28, 28)
+            self._draw_cta_icon(screen, key, icon_rect, icon_col)
 
-            dy = cards_y + 50
-            if fmt_tag:
-                tag_surf = tag_font.render(fmt_tag, True, (56, 189, 248))
-                screen.blit(tag_surf, (cx + 18, cards_y + 44))
-                dy = cards_y + 64
-
-            words = desc.split(" ")
-            lines = []
-            cur_line = ""
-            for w in words:
-                test = cur_line + (" " if cur_line else "") + w
-                if card_desc_font.size(test)[0] <= card_w - 36:
-                    cur_line = test
-                else:
-                    lines.append(cur_line)
-                    cur_line = w
-            if cur_line:
-                lines.append(cur_line)
-
-            for l in lines:
-                l_surf = card_desc_font.render(l, True, (165, 167, 173))
-                screen.blit(l_surf, (cx + 18, dy))
-                dy += 18
+            lbl_surf = btn_font.render(label, True, text_col)
+            screen.blit(lbl_surf, (icon_rect.right + 14, rect.centery - lbl_surf.get_height() // 2))
 
     def status_lines(self, context):
         return ["State: main_menu"]
