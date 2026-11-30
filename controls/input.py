@@ -42,3 +42,6 @@ def handle_input(context):
             elif event.type == pygame.MOUSEWHEEL:
                 if hasattr(context.state, 'handle_mouse_wheel'):
                     context.state.handle_mouse_wheel(context, event)
+            elif event.type == pygame.DROPFILE:
+                if hasattr(context.state, 'handle_drop_file'):
+                    context.state.handle_drop_file(context, event.file)

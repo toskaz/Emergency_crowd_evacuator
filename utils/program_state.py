@@ -3,6 +3,7 @@ import platform
 import subprocess
 import json
 import logging
+import math
 import random
 import cv2
 import numpy as np
@@ -360,6 +361,8 @@ class MainMenuState(ProgramState):
         self._hovered_recent_idx = None
         self._preview_cache = {}
         self._layout = {}
+        self._watermark_surf = None
+        self._watermark_size = None
 
     def enter(self, program):
         program.simulation = None
@@ -563,7 +566,33 @@ class MainMenuState(ProgramState):
                     return
 
     def handle_key_event(self, program, key):
-        pass
+        if getattr(self, "_notice_dialog", None) is not None:
+            return
+        if key == pygame.K_f:
+            self._action_new_from_floorplan(program)
+        elif key == pygame.K_n:
+            self._action_new_blank_grid(program)
+        elif key == pygame.K_o:
+            self._action_open_project(program)
+
+    def handle_drop_file(self, program, file_path):
+        if getattr(self, "_notice_dialog", None) is not None or not file_path:
+            return
+        ext = Path(file_path).suffix.lower()
+        if ext == ".json":
+            self._open_project_path(program, file_path)
+        elif ext in {".dxf", ".pdf", ".png", ".jpg", ".jpeg", ".bmp", ".tif", ".tiff"}:
+            program.calibrated_floors = []
+            program.simulation = None
+            program.imported_image_path = file_path
+            program.pending_floor_clone = None
+            program.transition_to(CalibrationState())
+        else:
+            self._notice_dialog = NoticeDialog(
+                program.ui_manager,
+                "Unsupported File",
+                f"Cannot open '{Path(file_path).name}'.\nSupported formats: DXF, PDF, PNG, JPG, JSON.",
+            )
 
     def update(self, program):
         pass
@@ -816,10 +845,135 @@ class MainMenuState(ProgramState):
 
         pygame.draw.rect(screen, self.BORDER_BLACK, preview_outer_rect, 2, border_radius=0)
 
+    def _get_watermark_surface(self, screen_w, screen_h):
+        size = (screen_w, screen_h)
+        if self._watermark_surf is not None and self._watermark_size == size:
+            return self._watermark_surf
+
+        surf = pygame.Surface(size, pygame.SRCALPHA)
+        wall_col = (220, 228, 240, 18)   # ~7% contrast against #16181C
+        thin_col = (220, 228, 240, 12)
+
+        # Subtle architectural schematic spanning the background canvas
+        margin_x = int(screen_w * 0.06)
+        margin_y = int(screen_h * 0.08)
+        plan_w = screen_w - margin_x * 2
+        plan_h = screen_h - margin_y * 2
+
+        # Faint structural grid lines
+        for i in range(1, 6):
+            gx = margin_x + int(plan_w * (i / 6.0))
+            pygame.draw.line(surf, thin_col, (gx, margin_y - 20), (gx, margin_y + plan_h + 20), 1)
+        for j in range(1, 4):
+            gy = margin_y + int(plan_h * (j / 4.0))
+            pygame.draw.line(surf, thin_col, (margin_x - 20, gy), (margin_x + plan_w + 20, gy), 1)
+
+        # Outer building perimeter walls with doorway breaks
+        corridor_y1 = margin_y + int(plan_h * 0.44)
+        corridor_y2 = margin_y + int(plan_h * 0.58)
+        wing_x1 = margin_x + int(plan_w * 0.34)
+        wing_x2 = margin_x + int(plan_w * 0.68)
+
+        outer_segments = [
+            ((margin_x, margin_y), (margin_x + plan_w, margin_y)),
+            ((margin_x, margin_y + plan_h), (margin_x + plan_w, margin_y + plan_h)),
+            ((margin_x, margin_y), (margin_x, corridor_y1)),
+            ((margin_x, corridor_y2), (margin_x, margin_y + plan_h)),
+            ((margin_x + plan_w, margin_y), (margin_x + plan_w, corridor_y1)),
+            ((margin_x + plan_w, corridor_y2), (margin_x + plan_w, margin_y + plan_h)),
+        ]
+        for p1, p2 in outer_segments:
+            pygame.draw.line(surf, wall_col, p1, p2, 2)
+
+        # Interior room partitions & corridor walls
+        door_w = 42
+        inner_segments = [
+            ((margin_x, corridor_y1), (wing_x1 - door_w, corridor_y1)),
+            ((wing_x1, corridor_y1), (wing_x2 - door_w, corridor_y1)),
+            ((wing_x2, corridor_y1), (margin_x + plan_w, corridor_y1)),
+            ((margin_x, corridor_y2), (wing_x1, corridor_y2)),
+            ((wing_x1 + door_w, corridor_y2), (wing_x2, corridor_y2)),
+            ((wing_x2 + door_w, corridor_y2), (margin_x + plan_w, corridor_y2)),
+            ((wing_x1, margin_y), (wing_x1, corridor_y1)),
+            ((wing_x2, margin_y), (wing_x2, corridor_y1)),
+            ((wing_x1, corridor_y2), (wing_x1, margin_y + plan_h)),
+            ((wing_x2, corridor_y2), (wing_x2, margin_y + plan_h)),
+        ]
+        for p1, p2 in inner_segments:
+            pygame.draw.line(surf, wall_col, p1, p2, 1)
+
+        # Quarter-circle door-swing arcs + door leaves
+        door_arcs = [
+            (wing_x1 - door_w, corridor_y1, door_w, 0.0, math.pi / 2, (wing_x1 - door_w, corridor_y1 - door_w)),
+            (wing_x2 - door_w, corridor_y1, door_w, 0.0, math.pi / 2, (wing_x2 - door_w, corridor_y1 - door_w)),
+            (wing_x1 + door_w, corridor_y2, door_w, math.pi, 1.5 * math.pi, (wing_x1 + door_w, corridor_y2 + door_w)),
+            (wing_x2 + door_w, corridor_y2, door_w, math.pi, 1.5 * math.pi, (wing_x2 + door_w, corridor_y2 + door_w)),
+        ]
+        for hx, hy, radius, start_ang, end_ang, leaf_end in door_arcs:
+            arc_rect = pygame.Rect(hx - radius, hy - radius, radius * 2, radius * 2)
+            pygame.draw.arc(surf, wall_col, arc_rect, start_ang, end_ang, 1)
+            pygame.draw.line(surf, wall_col, (hx, hy), leaf_end, 1)
+
+        self._watermark_surf = surf
+        self._watermark_size = size
+        return surf
+
+    def _draw_pixel_cluster(self, screen, layout):
+        # Geometric cluster of sharp 18x18px #00EB17 grid squares near top-center/panel edge
+        sq = 18
+        gap = 2
+        step = sq + gap
+        anchor_x = layout["right_x"] - step * 2 - 12
+        anchor_y = max(10, layout["top_y"] - sq - 6)
+
+        # Asymmetric evacuation-cell motif
+        cells = [
+            (0, 0, self.SIGNAL_GREEN),
+            (1, 0, self.SIGNAL_GREEN),
+            (1, 1, self.SIGNAL_GREEN),
+            (2, 0, (18, 92, 34)),
+            (0, 1, (30, 33, 38)),
+        ]
+        for gx, gy, col in cells:
+            rect = pygame.Rect(anchor_x + gx * step, anchor_y + gy * step, sq, sq)
+            pygame.draw.rect(screen, col, rect, border_radius=0)
+            pygame.draw.rect(screen, self.BORDER_BLACK, rect, 1, border_radius=0)
+
+    def _draw_status_bar(self, screen, layout):
+        screen_w = layout["screen_w"]
+        screen_h = layout["screen_h"]
+        bar_h = layout["bottom_bar_h"]
+        bar_rect = pygame.Rect(0, screen_h - bar_h, screen_w, bar_h)
+
+        pygame.draw.rect(screen, (18, 20, 24), bar_rect, border_radius=0)
+        pygame.draw.line(screen, self.BORDER_BLACK, (0, bar_rect.y), (screen_w, bar_rect.y), 2)
+
+        mono_font = get_font(11, mono=True)
+        pad = 16
+
+        # Left: status indicator + label
+        dot_rect = pygame.Rect(pad, bar_rect.centery - 4, 8, 8)
+        pygame.draw.rect(screen, self.SIGNAL_GREEN, dot_rect, border_radius=0)
+        left_surf = mono_font.render("ARIADNE // READY", True, self.TEXT_WHITE)
+        screen.blit(left_surf, (dot_rect.right + 8, bar_rect.centery - left_surf.get_height() // 2))
+
+        # Center: drag-and-drop hint
+        center_surf = mono_font.render(
+            "[DRAG & DROP DXF, PDF, PNG OR JSON HERE TO OPEN]",
+            True,
+            self.SIGNAL_GREEN,
+        )
+        screen.blit(center_surf, (screen_w // 2 - center_surf.get_width() // 2, bar_rect.centery - center_surf.get_height() // 2))
+
+        # Right: keyboard shortcuts
+        right_surf = mono_font.render("[F] FLOORPLAN  [N] BLANK  [O] OPEN", True, self.TEXT_MUTED)
+        screen.blit(right_surf, (screen_w - pad - right_surf.get_width(), bar_rect.centery - right_surf.get_height() // 2))
+
     def render(self, program):
         screen = program.screen
         layout = self._compute_layout(screen.get_size())
         screen.fill(self.BG_CANVAS)
+        screen.blit(self._get_watermark_surface(layout["screen_w"], layout["screen_h"]), (0, 0))
 
         left_x = layout["left_x"]
         left_w = layout["left_w"]
@@ -895,6 +1049,8 @@ class MainMenuState(ProgramState):
             screen.blit(lbl_surf, (icon_rect.right + 14, rect.centery - lbl_surf.get_height() // 2))
 
         self._draw_recent_panel(screen, layout)
+        self._draw_pixel_cluster(screen, layout)
+        self._draw_status_bar(screen, layout)
 
     def status_lines(self, context):
         return ["State: main_menu"]
