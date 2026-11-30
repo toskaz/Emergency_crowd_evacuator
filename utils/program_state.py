@@ -389,7 +389,7 @@ class MainMenuState(ProgramState):
         screen_w, screen_h = screen_size
         pad_x = max(36, int(screen_w * 0.04))
         top_y = max(36, int(screen_h * 0.065))
-        bottom_bar_h = 36
+        bottom_bar_h = 34
         col_gap = max(24, int(screen_w * 0.025))
         avail_w = max(600, screen_w - 2 * pad_x - col_gap)
         left_w = max(320, int(avail_w * 0.41))
@@ -399,9 +399,9 @@ class MainMenuState(ProgramState):
         right_x = left_x + left_w + col_gap
         content_h = max(420, screen_h - top_y - bottom_bar_h - 24)
 
-        btn_h = 58
+        btn_h = 62
         btn_gap = 14
-        btn_start_y = top_y + 186
+        btn_start_y = top_y + 176
 
         self._cta_rects = {
             "floorplan": pygame.Rect(left_x, btn_start_y, left_w, btn_h),
@@ -410,7 +410,7 @@ class MainMenuState(ProgramState):
         }
 
         panel_rect = pygame.Rect(right_x, top_y, right_w, content_h)
-        panel_header_rect = pygame.Rect(right_x, top_y, right_w, 42)
+        panel_header_rect = pygame.Rect(right_x, top_y, right_w, 44)
         body_pad = 14
         body_rect = pygame.Rect(
             panel_rect.x + body_pad,
@@ -423,7 +423,7 @@ class MainMenuState(ProgramState):
         preview_w = body_rect.w - inner_gap - list_w
         list_rect = pygame.Rect(body_rect.x, body_rect.y, list_w, body_rect.h)
         preview_outer_rect = pygame.Rect(list_rect.right + inner_gap, body_rect.y, preview_w, body_rect.h)
-        caption_h = 56
+        caption_h = 64
         preview_box_rect = pygame.Rect(
             preview_outer_rect.x,
             preview_outer_rect.y,
@@ -437,7 +437,7 @@ class MainMenuState(ProgramState):
             caption_h,
         )
 
-        row_h = 56
+        row_h = 64
         row_gap = 8
         max_rows = max(1, (list_rect.h + row_gap) // (row_h + row_gap))
         self._recent_row_rects = [
@@ -604,7 +604,7 @@ class MainMenuState(ProgramState):
             if logo_path.exists():
                 try:
                     raw = pygame.image.load(str(logo_path)).convert_alpha()
-                    self._logo_surf = pygame.transform.smoothscale(raw, (68, 68))
+                    self._logo_surf = pygame.transform.smoothscale(raw, (58, 58))
                 except Exception:
                     self._logo_surf = None
         return self._logo_surf
@@ -612,14 +612,14 @@ class MainMenuState(ProgramState):
     def _draw_cta_icon(self, screen, kind, rect, color):
         cx, cy = rect.centerx, rect.centery
         if kind == "floorplan":
-            # Architectural blueprint/floorplan icon
-            box = pygame.Rect(cx - 10, cy - 9, 20, 18)
+            # 22x22 Architectural blueprint/floorplan icon
+            box = pygame.Rect(cx - 11, cy - 11, 22, 22)
             pygame.draw.rect(screen, color, box, 2)
-            pygame.draw.line(screen, color, (cx - 10, cy), (cx + 1, cy), 2)
-            pygame.draw.line(screen, color, (cx + 1, cy - 9), (cx + 1, cy + 4), 2)
+            pygame.draw.line(screen, color, (cx - 11, cy + 1), (cx + 2, cy + 1), 2)
+            pygame.draw.line(screen, color, (cx + 2, cy - 11), (cx + 2, cy + 5), 2)
         elif kind == "blank":
-            # 3x3 grid icon
-            cell = 5
+            # 22x22 3x3 grid icon
+            cell = 6
             gap = 2
             start_x = cx - (cell * 3 + gap * 2) // 2
             start_y = cy - (cell * 3 + gap * 2) // 2
@@ -633,9 +633,9 @@ class MainMenuState(ProgramState):
                     )
                     pygame.draw.rect(screen, color, sq, 1)
         elif kind == "open":
-            # Sharp folder icon
-            tab = pygame.Rect(cx - 10, cy - 8, 8, 4)
-            body = pygame.Rect(cx - 10, cy - 5, 20, 13)
+            # 22x22 Sharp folder icon
+            tab = pygame.Rect(cx - 11, cy - 9, 9, 5)
+            body = pygame.Rect(cx - 11, cy - 5, 22, 15)
             pygame.draw.rect(screen, color, tab, 2)
             pygame.draw.rect(screen, color, body, 2)
 
@@ -746,22 +746,23 @@ class MainMenuState(ProgramState):
 
         pygame.draw.rect(screen, self.SIGNAL_GREEN, header_rect, border_radius=0)
         pygame.draw.rect(screen, self.BORDER_BLACK, header_rect, 2, border_radius=0)
-        hdr_font = get_font(14, bold=True)
+        hdr_font = get_font(15, bold=True)
         hdr_surf = hdr_font.render("RECENT PROJECTS & ACTIVITY", True, self.TEXT_BLACK)
         screen.blit(hdr_surf, (header_rect.x + 14, header_rect.centery - hdr_surf.get_height() // 2))
 
-        item_title_font = get_font(13, bold=True)
-        item_meta_font = get_font(11, mono=True)
-        empty_title_font = get_font(13, bold=True)
-        empty_sub_font = get_font(12)
+        item_title_font = get_font(16, bold=True)
+        item_meta_font = get_font(13, mono=True)
+        empty_title_font = get_font(16, bold=True)
+        empty_sub_font = get_font(13)
+        subtext_col = (176, 182, 192)  # #B0B6C0
 
         if not self._recent_projects:
             pygame.draw.rect(screen, (24, 27, 32), list_rect, border_radius=0)
             pygame.draw.rect(screen, self.BORDER_BLACK, list_rect, 1, border_radius=0)
-            msg1 = empty_title_font.render("NO RECENT PROJECTS", True, self.TEXT_WHITE)
-            msg2 = empty_sub_font.render("Open a .json project to populate history.", True, self.TEXT_MUTED)
-            screen.blit(msg1, (list_rect.centerx - msg1.get_width() // 2, list_rect.centery - 18))
-            screen.blit(msg2, (list_rect.centerx - msg2.get_width() // 2, list_rect.centery + 4))
+            msg1 = empty_title_font.render("NO RECENT PROJECTS", True, (255, 255, 255))
+            msg2 = empty_sub_font.render("Open a .json project to populate history.", True, subtext_col)
+            screen.blit(msg1, (list_rect.centerx - msg1.get_width() // 2, list_rect.centery - 20))
+            screen.blit(msg2, (list_rect.centerx - msg2.get_width() // 2, list_rect.centery + 6))
         else:
             for idx, rect in enumerate(self._recent_row_rects):
                 item = self._recent_projects[idx]
@@ -777,16 +778,16 @@ class MainMenuState(ProgramState):
                     accent = pygame.Rect(rect.x, rect.y, 4, rect.h)
                     pygame.draw.rect(screen, self.SIGNAL_GREEN, accent, border_radius=0)
 
-                name_txt = self._truncate_text(item["filename"].upper(), item_title_font, rect.w - 22)
-                name_col = self.SIGNAL_GREEN if is_hovered else self.TEXT_WHITE
+                name_txt = self._truncate_text(item["filename"].upper(), item_title_font, rect.w - 24)
+                name_col = self.SIGNAL_GREEN if is_hovered else (255, 255, 255)
                 name_surf = item_title_font.render(name_txt, True, name_col)
                 screen.blit(name_surf, (rect.x + 12, rect.y + 10))
 
                 date_str = format_last_opened(item.get("last_opened", ""))
                 size_str = format_file_size(item.get("size_bytes", 0))
-                meta_txt = self._truncate_text(f"{date_str}  |  {size_str}", item_meta_font, rect.w - 22)
-                meta_surf = item_meta_font.render(meta_txt, True, self.TEXT_MUTED)
-                screen.blit(meta_surf, (rect.x + 12, rect.y + 32))
+                meta_txt = self._truncate_text(f"{date_str}  |  {size_str}", item_meta_font, rect.w - 24)
+                meta_surf = item_meta_font.render(meta_txt, True, subtext_col)
+                screen.blit(meta_surf, (rect.x + 12, rect.y + 36))
 
         pygame.draw.rect(screen, (16, 18, 22), preview_box_rect, border_radius=0)
 
@@ -809,16 +810,16 @@ class MainMenuState(ProgramState):
         if preview_surf is not None:
             screen.blit(preview_surf, preview_box_rect.topleft)
         else:
-            ph_font = get_font(12, bold=True)
-            ph_sub_font = get_font(11, mono=True)
-            ph1 = ph_font.render("2D SCHEMATIC PREVIEW", True, self.TEXT_MUTED)
-            ph2 = ph_sub_font.render("NO PROJECT SELECTED", True, (96, 102, 112))
-            screen.blit(ph1, (preview_box_rect.centerx - ph1.get_width() // 2, preview_box_rect.centery - 14))
-            screen.blit(ph2, (preview_box_rect.centerx - ph2.get_width() // 2, preview_box_rect.centery + 6))
+            ph_font = get_font(15, bold=True)
+            ph_sub_font = get_font(13, mono=True)
+            ph1 = ph_font.render("2D SCHEMATIC PREVIEW", True, (208, 212, 220))
+            ph2 = ph_sub_font.render("NO PROJECT SELECTED", True, (154, 160, 172))
+            screen.blit(ph1, (preview_box_rect.centerx - ph1.get_width() // 2, preview_box_rect.centery - 16))
+            screen.blit(ph2, (preview_box_rect.centerx - ph2.get_width() // 2, preview_box_rect.centery + 8))
 
         pygame.draw.rect(screen, self.BORDER_BLACK, preview_caption_rect, border_radius=0)
-        cap_title_font = get_font(12, bold=True)
-        cap_meta_font = get_font(11, mono=True)
+        cap_title_font = get_font(15, bold=True)
+        cap_meta_font = get_font(13, mono=True)
 
         if preview_meta is not None and selected_item is not None:
             cap_name = self._truncate_text(
@@ -826,8 +827,8 @@ class MainMenuState(ProgramState):
                 cap_title_font,
                 preview_caption_rect.w - 20,
             )
-            cap_name_surf = cap_title_font.render(cap_name, True, self.TEXT_WHITE)
-            screen.blit(cap_name_surf, (preview_caption_rect.x + 10, preview_caption_rect.y + 8))
+            cap_name_surf = cap_title_font.render(cap_name, True, (255, 255, 255))
+            screen.blit(cap_name_surf, (preview_caption_rect.x + 10, preview_caption_rect.y + 10))
 
             dims = f"{preview_meta['width']}x{preview_meta['height']}"
             floors = preview_meta["floor_count"]
@@ -836,12 +837,12 @@ class MainMenuState(ProgramState):
             cap_stats = f"{dims}  |  {floors}F  |  {exits} EXITS  |  {stairs} STAIRS"
             cap_stats = self._truncate_text(cap_stats, cap_meta_font, preview_caption_rect.w - 20)
             cap_stats_surf = cap_meta_font.render(cap_stats, True, self.SIGNAL_GREEN)
-            screen.blit(cap_stats_surf, (preview_caption_rect.x + 10, preview_caption_rect.y + 30))
+            screen.blit(cap_stats_surf, (preview_caption_rect.x + 10, preview_caption_rect.y + 34))
         else:
-            cap_empty_surf = cap_title_font.render("PREVIEW UNAVAILABLE", True, self.TEXT_MUTED)
-            screen.blit(cap_empty_surf, (preview_caption_rect.x + 10, preview_caption_rect.y + 8))
-            cap_hint_surf = cap_meta_font.render("SELECT OR OPEN A .JSON PROJECT", True, (110, 115, 125))
-            screen.blit(cap_hint_surf, (preview_caption_rect.x + 10, preview_caption_rect.y + 30))
+            cap_empty_surf = cap_title_font.render("PREVIEW UNAVAILABLE", True, (224, 228, 236))
+            screen.blit(cap_empty_surf, (preview_caption_rect.x + 10, preview_caption_rect.y + 10))
+            cap_hint_surf = cap_meta_font.render("SELECT OR OPEN A .JSON PROJECT", True, (176, 182, 192))
+            screen.blit(cap_hint_surf, (preview_caption_rect.x + 10, preview_caption_rect.y + 34))
 
         pygame.draw.rect(screen, self.BORDER_BLACK, preview_outer_rect, 2, border_radius=0)
 
@@ -948,13 +949,14 @@ class MainMenuState(ProgramState):
         pygame.draw.rect(screen, (18, 20, 24), bar_rect, border_radius=0)
         pygame.draw.line(screen, self.BORDER_BLACK, (0, bar_rect.y), (screen_w, bar_rect.y), 2)
 
-        mono_font = get_font(11, mono=True)
+        mono_font = get_font(13, mono=True)
         pad = 16
+        status_text_col = (200, 205, 214)  # #C8CDD6
 
         # Left: status indicator + label
         dot_rect = pygame.Rect(pad, bar_rect.centery - 4, 8, 8)
         pygame.draw.rect(screen, self.SIGNAL_GREEN, dot_rect, border_radius=0)
-        left_surf = mono_font.render("ARIADNE // READY", True, self.TEXT_WHITE)
+        left_surf = mono_font.render("ARIADNE // READY", True, status_text_col)
         screen.blit(left_surf, (dot_rect.right + 8, bar_rect.centery - left_surf.get_height() // 2))
 
         # Center: drag-and-drop hint
@@ -966,7 +968,7 @@ class MainMenuState(ProgramState):
         screen.blit(center_surf, (screen_w // 2 - center_surf.get_width() // 2, bar_rect.centery - center_surf.get_height() // 2))
 
         # Right: keyboard shortcuts
-        right_surf = mono_font.render("[F] FLOORPLAN  [N] BLANK  [O] OPEN", True, self.TEXT_MUTED)
+        right_surf = mono_font.render("[F] FLOORPLAN  [N] BLANK  [O] OPEN", True, status_text_col)
         screen.blit(right_surf, (screen_w - pad - right_surf.get_width(), bar_rect.centery - right_surf.get_height() // 2))
 
     def render(self, program):
@@ -979,42 +981,58 @@ class MainMenuState(ProgramState):
         left_w = layout["left_w"]
         top_y = layout["top_y"]
 
-        # Left Column: Brand Header (logo without white box + heavy uppercase title + subtitle)
+        # Left Column: Brand Header (Signal-Green badge + heavy uppercase title + readable subtitle)
         logo_surf = self._get_logo_surface()
-        title_font = get_font(42, bold=True)
-        sub_font = get_font(12, bold=True)
-        btn_font = get_font(15, bold=True)
+        title_font = get_font(46, bold=True)
+        sub_font = get_font(17, bold=True)
+        helper_font = get_font(14)
+        btn_font = get_font(17, bold=True)
 
+        badge_rect = pygame.Rect(left_x, top_y, 72, 72)
+        pygame.draw.rect(screen, self.SIGNAL_GREEN, badge_rect, border_radius=0)
+        pygame.draw.rect(screen, self.BORDER_BLACK, badge_rect, 2, border_radius=0)
         if logo_surf is not None:
-            screen.blit(logo_surf, (left_x, top_y))
-            title_x = left_x + logo_surf.get_width() + 18
-            title_y = top_y + (logo_surf.get_height() - title_font.get_height()) // 2
+            screen.blit(
+                logo_surf,
+                (
+                    badge_rect.centerx - logo_surf.get_width() // 2,
+                    badge_rect.centery - logo_surf.get_height() // 2,
+                ),
+            )
         else:
-            icon_rect = pygame.Rect(left_x, top_y + 4, 56, 56)
-            pygame.draw.rect(screen, self.SIGNAL_GREEN, icon_rect, 2)
             pygame.draw.polygon(
                 screen,
-                self.SIGNAL_GREEN,
+                self.TEXT_BLACK,
                 [
-                    (icon_rect.centerx - 8, icon_rect.centery - 12),
-                    (icon_rect.centerx + 10, icon_rect.centery),
-                    (icon_rect.centerx - 8, icon_rect.centery + 12),
+                    (badge_rect.centerx - 10, badge_rect.centery - 14),
+                    (badge_rect.centerx + 12, badge_rect.centery),
+                    (badge_rect.centerx - 10, badge_rect.centery + 14),
                 ],
             )
-            title_x = left_x + 74
-            title_y = top_y + 8
 
-        title_surf = title_font.render("ARIADNE", True, self.TEXT_WHITE)
+        title_x = badge_rect.right + 18
+        title_y = badge_rect.centery - title_font.get_height() // 2
+        title_surf = title_font.render("ARIADNE", True, (255, 255, 255))
         screen.blit(title_surf, (title_x, title_y))
 
-        sub_y = top_y + 82
-        self._draw_wrapped_text(
+        sub_y = badge_rect.bottom + 12
+        next_y = self._draw_wrapped_text(
             screen,
             "DECISION-SUPPORT SYSTEM FOR 2D EVACUATION PLANNING",
             sub_font,
-            self.TEXT_MUTED,
+            (208, 212, 220),  # #D0D4DC
             left_x,
             sub_y,
+            left_w,
+            22,
+        )
+        self._draw_wrapped_text(
+            screen,
+            "Import DXF, PDF, or image plans, build grids, or resume a project.",
+            helper_font,
+            (154, 160, 172),  # #9AA0AC
+            left_x,
+            next_y + 4,
             left_w,
             18,
         )

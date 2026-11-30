@@ -47,9 +47,9 @@ def format_last_opened(iso_ts: str) -> str:
 def load_recent_projects(max_items: int = MAX_RECENT_PROJECTS) -> list[dict[str, Any]]:
     """Load recent project entries from the OS app-data directory, filtering missing files."""
     index_path = get_recent_projects_path()
-    if not index_path.is_file():
-        return []
     try:
+        if not index_path.is_file():
+            return []
         with open(index_path, "r", encoding="utf-8") as f:
             raw = json.load(f)
     except (OSError, json.JSONDecodeError):
@@ -102,14 +102,14 @@ def record_recent_project(project_path: str | Path, max_items: int = MAX_RECENT_
 
     index_path = get_recent_projects_path()
     existing: list[dict[str, Any]] = []
-    if index_path.is_file():
-        try:
+    try:
+        if index_path.is_file():
             with open(index_path, "r", encoding="utf-8") as f:
                 raw = json.load(f)
             if isinstance(raw, list):
                 existing = [e for e in raw if isinstance(e, dict)]
-        except (OSError, json.JSONDecodeError):
-            existing = []
+    except (OSError, json.JSONDecodeError):
+        existing = []
 
     norm_str = str(resolved)
     filtered = [
