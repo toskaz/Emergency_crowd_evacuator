@@ -1,6 +1,7 @@
 import math
 import random
 from collections import deque
+from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
@@ -8,6 +9,7 @@ import numpy as np
 from controls.action import Action
 from controls.line_of_sight import can_see
 from entities.drone import Drone
+from entities.evacuee import Evacuee
 from grids.grid_world import ACTION_DIRECTIONS
 from map.cell import CellType
 
@@ -32,6 +34,12 @@ BUMP_REWARD = -0.2
 FAILED_MOVE_GRACE = 2
 IDLE_REWARD = -0.05
 HOLD_REWARD = 0.02
+
+
+@dataclass(frozen=True)
+class GuideSighting:
+    guide: Drone | Evacuee
+    position: tuple[int, int, int]
 
 
 class QLearningFollowController:
@@ -68,7 +76,9 @@ class QLearningFollowController:
         return True
 
     def get_actions(self, simulation):
-        leaders = find_leaders(simulation, following_only=True)
+        for evacuee in self.last_seen.keys() - set(simulation.evacuees):
+            self.last_seen.pop(evacuee)
+        leaders = self._find_leaders(simulation)
         tick = simulation.step_count
         active_streaks = {}
         for evacuee, leader in leaders.items():
@@ -76,7 +86,6 @@ class QLearningFollowController:
                 evacuee.has_been_guided = True
             while leader in leaders:
                 leader = leaders[leader]
-            self.last_seen[evacuee] = (leader.floor_id, leader.grid_x, leader.grid_y)
             group_id = leader.drone_id
             if group_id is None or group_id == evacuee.assigned_drone_id:
                 continue
@@ -102,7 +111,7 @@ class QLearningFollowController:
         if leader is None:
             return self.follow_last_seen(world, evacuee)
 
-        self.remember_drone_position(evacuee, leader)
+        self.last_seen[evacuee] = GuideSighting(leader, (leader.floor_id, leader.grid_x, leader.grid_y))
         landing = world.stair_cluster_at(evacuee.floor_id, evacuee.grid_x, evacuee.grid_y)
         if (
             landing is not None
@@ -112,11 +121,26 @@ class QLearningFollowController:
             return Action.STAY
         return self.follow(world, evacuee, leader)
 
-    def remember_drone_position(self, evacuee, leader):
-        if leader in self.last_seen:
-            self.last_seen[evacuee] = self.last_seen[leader]
-        else:
-            self.last_seen[evacuee] = (leader.floor_id, leader.grid_x, leader.grid_y)
+    def _find_leaders(self, simulation):
+        required_guides = {
+            evacuee: sighting.guide
+            for evacuee, sighting in self.last_seen.items()
+            if self._search_target(simulation.grid_world, evacuee) is not None
+        }
+        return find_leaders(simulation, following_only=True, required_guides=required_guides)
+
+    def _search_target(self, world, evacuee):
+        sighting = self.last_seen.get(evacuee)
+        if sighting is None or sighting.position[0] != evacuee.floor_id:
+            return None
+
+        floor_id, x, y = sighting.position
+        stairs = world.stair_cluster_at(floor_id, x, y)
+        if stairs is not None and world._get_stair_cluster(stairs).linked_to is not None:
+            return x, y, stairs
+        if abs(evacuee.grid_x - x) + abs(evacuee.grid_y - y) > 1:
+            return x, y, None
+        return None
 
     def follow(self, world, evacuee, leader):
         state = observe(world, evacuee, leader)
@@ -142,24 +166,36 @@ class QLearningFollowController:
         return random.choice(best_moves)
 
     def follow_last_seen(self, world, evacuee):
+        target = self._search_target(world, evacuee)
+        if target is not None:
+            target_x, target_y, stairs = target
+            if stairs is not None and stairs == world.stair_cluster_at(
+                evacuee.floor_id, evacuee.grid_x, evacuee.grid_y
+            ) and world.stair_arrival(evacuee, "evacuee") is not None:
+                self.last_seen.pop(evacuee)
+                return Action.USE_STAIRS
+            action = self._step_towards_sighting(world, evacuee, target_x, target_y)
+            if action != Action.STAY:
+                return action
+
+        self.last_seen.pop(evacuee, None)
         visible_exit = self.nearest_visible_exit(world, evacuee)
         if visible_exit is not None:
             return self.step_closer(world, evacuee, *visible_exit)
+        return panic(world, evacuee)
 
-        target = self.last_seen.get(evacuee)
-        if target is None or target[0] != evacuee.floor_id:
-            return panic(world, evacuee)
+    def _step_towards_sighting(self, world, evacuee, target_x, target_y):
+        action = self.step_closer(world, evacuee, target_x, target_y)
+        if action == Action.STAY:
+            return action
+        dx, dy = ACTION_DIRECTIONS[action]
+        occupancy = world.floors[evacuee.floor_id].evacuee_occupancy_grid
+        if occupancy.get(evacuee.grid_x + dx, evacuee.grid_y + dy) is None:
+            return action
 
-        _, target_x, target_y = target
-        landing = world.stair_cluster_at(evacuee.floor_id, evacuee.grid_x, evacuee.grid_y)
-        if landing is not None and landing == world.stair_cluster_at(target[0], target_x, target_y):
-            if world.stair_arrival(evacuee, "evacuee") is not None:
-                return Action.USE_STAIRS
-        if (evacuee.grid_x, evacuee.grid_y) == (target_x, target_y):
-            self.last_seen.pop(evacuee)
-            return panic(world, evacuee)
-
-        return self.step_closer(world, evacuee, target_x, target_y)
+        distances = distances_from(world, evacuee.floor_id, target_x, target_y, walker=evacuee)
+        detour = step_down(distances, evacuee)
+        return action if detour == Action.STAY else detour
 
     def nearest_visible_exit(self, world, evacuee):
         floor_id = evacuee.floor_id
@@ -187,7 +223,7 @@ class QLearningFollowController:
             return 0.0
 
         still_inside = set(simulation.evacuees)
-        leaders = find_leaders(simulation, following_only=True)
+        leaders = self._find_leaders(simulation)
         total_reward = 0.0
         for evacuee in list(self.failed_moves):
             if evacuee not in self.pending:
@@ -251,9 +287,10 @@ class QLearningFollowController:
         self.q_table[state][int(action)] = current + LEARNING_RATE * (target - current)
 
 
-def find_leaders(simulation, *, following_only=False):
+def find_leaders(simulation, *, following_only=False, required_guides=None):
     """Resolve visible chains rooted at drones without changing assignments."""
     world = simulation.grid_world
+    required_guides = required_guides or {}
     leaders = {}
     guides = [drone for drone in simulation.drones if not drone.in_stair_transit]
     evacuees = [
@@ -271,7 +308,7 @@ def find_leaders(simulation, *, following_only=False):
             if evacuee in leaders or evacuee.assigned_drone_id is None:
                 continue
             same_group = guides_by_group.get(evacuee.assigned_drone_id, [])
-            leader = nearest_visible(world, evacuee, same_group)
+            leader = nearest_visible(world, evacuee, same_group, required_guides.get(evacuee))
             if leader is not None:
                 leaders[evacuee] = leader
                 guides.append(evacuee)
@@ -284,7 +321,7 @@ def find_leaders(simulation, *, following_only=False):
         for evacuee in evacuees:
             if evacuee in leaders:
                 continue
-            leader = nearest_visible(world, evacuee, guides)
+            leader = nearest_visible(world, evacuee, guides, required_guides.get(evacuee))
             if leader is not None:
                 leaders[evacuee] = leader
                 guides.append(evacuee)
@@ -294,11 +331,12 @@ def find_leaders(simulation, *, following_only=False):
             return leaders
 
 
-def nearest_visible(world, evacuee, candidates):
+def nearest_visible(world, evacuee, candidates, required_guide=None):
     visible = [
         candidate
         for candidate in candidates
-        if candidate.floor_id == evacuee.floor_id
+        if (required_guide is None or candidate is required_guide)
+        and candidate.floor_id == evacuee.floor_id
         and can_see(world, evacuee.floor_id, evacuee.grid_x, evacuee.grid_y, candidate.grid_x, candidate.grid_y)
     ]
     if not visible:
@@ -419,18 +457,24 @@ def step_down(distances, evacuee, candidates=MOVES):
     return best_action
 
 
-def distances_from(world, floor_id, start_x, start_y):
+def distances_from(world, floor_id, start_x, start_y, *, walker=None):
     distances = {(start_x, start_y): 0}
     queue = deque([(start_x, start_y)])
+    occupancy = world.floors[floor_id].evacuee_occupancy_grid
+    walker_cell = (walker.grid_x, walker.grid_y) if walker is not None else None
 
     while queue:
         x, y = queue.popleft()
+        if (x, y) == walker_cell:
+            break
         if distances[(x, y)] >= PATH_SEARCH_LIMIT:
             continue
         for move in MOVES[1:]:
             dx, dy = ACTION_DIRECTIONS[move]
             neighbor = (x + dx, y + dy)
             if neighbor in distances or not world.can_move_to(*neighbor, floor_id):
+                continue
+            if walker is not None and occupancy.get(*neighbor) not in (None, walker):
                 continue
             distances[neighbor] = distances[(x, y)] + 1
             queue.append(neighbor)
