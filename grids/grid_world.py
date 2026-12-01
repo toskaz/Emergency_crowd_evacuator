@@ -8,7 +8,7 @@ from grids.cluster import ClusterType, StairCluster
 from grids.floor import Floor
 from grids.grid import Grid
 from grids.map_grid import Map_Grid
-from map.cell import CellType
+from map.cell import CellType, EVACUEE_CELLS
 
 
 logger = logging.getLogger(__name__)
@@ -706,11 +706,14 @@ class Grid_World:
         return floor.wall_and_exit_grid.get(x, y) == CellType.EXIT
 
     def can_move_to(self, x, y, floor_id=None):
+        return (self.can_walk_on_layout(x, y, floor_id)
+                and not self._get_floor(floor_id).temporary_wall_grid.get(x, y))
+
+    def can_walk_on_layout(self, x, y, floor_id=None):
         floor = self._get_floor(floor_id)
         return (
             floor.map_grid.in_bounds(x, y)
             and floor.wall_and_exit_grid.get(x, y) != CellType.WALL
-            and not floor.temporary_wall_grid.get(x, y)
         )
 
     def set_temporary_wall(self, floor_id, x, y, enabled):
@@ -776,7 +779,7 @@ class Grid_World:
         floor = self.floors[floor_id]
         for y in range(floor.map_grid.height):
             for x in range(floor.map_grid.width):
-                if floor.map_grid.get(x, y) in (CellType.EVACUEE, CellType.DRONE):
+                if floor.map_grid.get(x, y) in (*EVACUEE_CELLS, CellType.DRONE):
                     floor.map_grid.set(x, y, CellType.EMPTY)
         floor.evacuee_occupancy_grid = Grid(floor.map_grid.width, floor.map_grid.height, None)
         floor.drone_occupancy_grid = Grid(floor.map_grid.width, floor.map_grid.height, None)
@@ -796,7 +799,8 @@ class Grid_World:
             if getattr(evacuee, "in_stair_transit", False):
                 continue
             floor = self.floors[getattr(evacuee, "floor_id", 0)]
-            floor.simulation_grid.set(evacuee.grid_x, evacuee.grid_y, CellType.EVACUEE)
+            cell_type = CellType.SMART_EVACUEE if evacuee.smart else CellType.EVACUEE
+            floor.simulation_grid.set(evacuee.grid_x, evacuee.grid_y, cell_type)
 
         for drone in drones:
             if getattr(drone, "in_stair_transit", False):
@@ -821,11 +825,9 @@ class Grid_World:
         floor.drone_occupancy_grid.set(drone.grid_x, drone.grid_y, None)
 
     def get_desired_moves(self, entities, actions, entity_type):
-        desired_moves = {}
-        destinations = set()
-
+        proposals = {}
         for entity, action in zip(entities, actions):
-            if getattr(entity, "in_stair_transit", False):
+            if action == Action.STAY or getattr(entity, "in_stair_transit", False):
                 continue
 
             if action is Action.USE_STAIRS:
@@ -856,13 +858,25 @@ class Grid_World:
             if not self.can_move_to(x, y, floor_id):
                 continue
 
-            destination = (floor_id, x, y)
-            if destination in destinations:
-                continue
+            proposals[entity] = (floor_id, x, y)
 
-            destinations.add(destination)
-            desired_moves[entity] = destination
+        order = proposals
+        if entity_type == "evacuee":
+            # A third claimant cannot complete its move if it breaks a reciprocal swap.
+            def priority(entity):
+                floor_id, x, y = proposals[entity]
+                occupant = self._occupancy_grid(floor_id, entity_type).get(x, y)
+                swaps = proposals.get(occupant) == (entity.floor_id, entity.grid_x, entity.grid_y)
+                return not swaps, not entity.smart
 
+            order = sorted(proposals, key=priority)
+        desired_moves = {}
+        destinations = set()
+        for entity in order:
+            destination = proposals[entity]
+            if destination not in destinations:
+                destinations.add(destination)
+                desired_moves[entity] = destination
         return desired_moves
 
     def _occupancy_grid(self, floor_id, entity_type):
@@ -917,7 +931,8 @@ class Grid_World:
         return self._step_entities(drones, actions, "drone")
 
     def _step_entities(self, entities, actions, entity_type):
-        for entity in entities:
+        landing_order = sorted(entities, key=lambda entity: not entity.smart) if entity_type == "evacuee" else entities
+        for entity in landing_order:
             if getattr(entity, "in_stair_transit", False):
                 entity.stair_steps_left -= 1
                 if entity.stair_steps_left <= 0:

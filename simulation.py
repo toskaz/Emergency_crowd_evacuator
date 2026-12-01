@@ -1,20 +1,25 @@
+from random import Random
+
 from controls.drone_assignment import assign_drone_groups
 from grids.grid_world import Grid_World
 from grids.grid import Grid
 from entities.evacuee import Evacuee
 from entities.drone import Drone
 from grids.door_flow import DoorFlow
-from map.cell import CellType
+from map.cell import CellType, EVACUEE_CELLS
 from utils import config
 from utils.simulation_metrics import SimulationMetrics
 
 
 class Simulation:
 
-    def __init__(self):
+    def __init__(self, *, evacuee_seed=None):
         self.grid_world = Grid_World()
         self.evacuees = []
         self.drones = []
+        self.evacuee_seed = evacuee_seed
+        self.evacuee_rng = Random(evacuee_seed)
+        self.drone_followers = {}
 
         self.step_count = 0
         self.evacuated_count = 0
@@ -28,6 +33,9 @@ class Simulation:
         self.grid_world.rebuild_changed_map_data()
         self.evacuees.clear()
         self.drones.clear()
+        self.evacuee_rng = Random(self.evacuee_seed)
+        self.drone_followers = {}
+        self.grid_world.flow_forecast = None
         self.step_count = 0
         self.evacuated_count = 0
         self.started = False
@@ -49,8 +57,8 @@ class Simulation:
             for y in range(floor.map_grid.height):
                 for x in range(floor.map_grid.width):
                     cell_type = floor.map_grid.get(x, y)
-                    if cell_type == CellType.EVACUEE:
-                        evacuee = Evacuee(x, y, floor_id)
+                    if cell_type in EVACUEE_CELLS:
+                        evacuee = Evacuee(x, y, floor_id, smart=cell_type == CellType.SMART_EVACUEE)
                         self.evacuees.append(evacuee)
                         self.grid_world.add_evacuee(evacuee)
                     elif cell_type == CellType.DRONE:
@@ -104,6 +112,8 @@ class Simulation:
             self.start()
         if self.step_count == 0:
             self.reset_door_flow()
+        if self.grid_world.door_flow is not None:
+            self.grid_world.door_flow.drone_followers = self.drone_followers
 
         for evacuee in self.evacuees:
             if getattr(evacuee, "in_stair_transit", False):

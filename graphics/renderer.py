@@ -12,7 +12,7 @@ from utils.config import cluster_size
 _ENTITY_ICONS_RAW = {}
 _ENTITY_ICON_CACHE = {}
 
-def get_entity_icon(filename, size):
+def get_entity_icon(filename, size, *, tint=None):
     if filename not in _ENTITY_ICONS_RAW:
         icon_path = os.path.join("assets", filename)
         if os.path.exists(icon_path):
@@ -30,9 +30,13 @@ def get_entity_icon(filename, size):
         return None
 
     size = max(4, int(size))
-    cache_key = (filename, size)
+    cache_key = (filename, size, tint)
     if cache_key not in _ENTITY_ICON_CACHE:
-        _ENTITY_ICON_CACHE[cache_key] = pygame.transform.smoothscale(raw, (size, size))
+        icon = pygame.transform.smoothscale(raw, (size, size))
+        if tint is not None:
+            icon.fill((0, 0, 0, 255), special_flags=pygame.BLEND_RGBA_MULT)
+            icon.fill(tint, special_flags=pygame.BLEND_RGB_ADD)
+        _ENTITY_ICON_CACHE[cache_key] = icon
     return _ENTITY_ICON_CACHE[cache_key]
 
 CLUSTER_COLORS = ((148, 163, 184), (203, 213, 225))
@@ -42,19 +46,30 @@ CELL_COLORS = {
     CellType.WALL: Color.WALL.value,
     CellType.EXIT: Color.EXIT.value,
     CellType.STAIRS: Color.STAIRS.value,
-    CellType.EVACUEE: Color.EMPTY.value,
-    CellType.DRONE: Color.EMPTY.value,
 }
 
 ENTITY_COLORS = {
     CellType.EVACUEE: Color.EVACUEE.value,
+    CellType.SMART_EVACUEE: Color.SMART_EVACUEE.value,
     CellType.DRONE: Color.DRONE.value,
 }
+
+ENTITY_ICONS = {
+    CellType.EVACUEE: "evacueeIcon.svg",
+    CellType.SMART_EVACUEE: "evacueeIcon.svg",
+    CellType.DRONE: "agentIcon.svg",
+}
+
+
+def get_cell_icon(cell_type, size):
+    tint = Color.SMART_EVACUEE.value if cell_type == CellType.SMART_EVACUEE else None
+    return get_entity_icon(ENTITY_ICONS[cell_type], size, tint=tint)
 
 
 TOOL_COLORS = {
     Tool.WALL: Color.WALL.value,
     Tool.EVACUEE: Color.EVACUEE.value,
+    Tool.SMART_EVACUEE: Color.SMART_EVACUEE.value,
     Tool.EXIT: Color.EXIT.value,
     Tool.DRONE: Color.DRONE.value,
     Tool.STAIRS: Color.STAIRS.value,
@@ -88,31 +103,22 @@ def draw_map(screen, grid, show_grid, plan_overlay_surface=None):
             pos_x, pos_y = grid_to_pixel(x, y)
             color = CELL_COLORS.get(value, Color.EMPTY.value)
 
-            if value not in (CellType.EVACUEE, CellType.DRONE):
+            marker_color = ENTITY_COLORS.get(value)
+            if marker_color is None:
                 pygame.draw.rect(
                     screen,
                     color,
                     (pos_x, pos_y, d_size, d_size)
                 )
 
-            marker_color = ENTITY_COLORS.get(value)
-            if value == CellType.DRONE:
+            else:
                 cx, cy = grid_to_pixel_center(x, y)
-                icon = get_entity_icon("agentIcon.svg", d_size)
+                icon = get_cell_icon(value, d_size)
                 if icon is not None:
                     screen.blit(icon, icon.get_rect(center=(cx, cy)))
                 else:
                     radius = max(2, d_size // 2)
-                    pygame.draw.circle(screen, Color.DRONE.value, (cx, cy), radius)
-
-            elif value == CellType.EVACUEE:
-                cx, cy = grid_to_pixel_center(x, y)
-                icon = get_entity_icon("evacueeIcon.svg", d_size)
-                if icon is not None:
-                    screen.blit(icon, icon.get_rect(center=(cx, cy)))
-                else:
-                    radius = max(2, d_size // 2)
-                    pygame.draw.circle(screen, Color.EVACUEE.value, (cx, cy), radius)
+                    pygame.draw.circle(screen, marker_color, (cx, cy), radius)
     if show_grid:
         end_x = px0 + grid.width * d_size
         end_y = py0 + grid.height * d_size
@@ -349,12 +355,13 @@ def draw_heatmap_legend(screen, font, top_left=None, bottom_left=None):
 
 def draw_legend(screen, font, top_left=None, bottom_left=None):
     legend_items = [
-        ("Wall", Color.WALL.value, False),
-        ("Exit", Color.EXIT.value, False),
-        ("Stairs", Color.STAIRS.value, False),
-        ("Evacuee", Color.EVACUEE.value, True),
-        ("Guide Agent", Color.DRONE.value, True),
-        ("Hazard", Color.TEMPORARY_WALL.value, False),
+        ("Wall", Color.WALL.value, None),
+        ("Exit", Color.EXIT.value, None),
+        ("Stairs", Color.STAIRS.value, None),
+        ("Evacuee", Color.EVACUEE.value, CellType.EVACUEE),
+        ("Smart Evacuee", Color.SMART_EVACUEE.value, CellType.SMART_EVACUEE),
+        ("Guide Agent", Color.DRONE.value, CellType.DRONE),
+        ("Hazard", Color.TEMPORARY_WALL.value, None),
     ]
 
     pad_x, pad_y = 12, 8
@@ -380,23 +387,15 @@ def draw_legend(screen, font, top_left=None, bottom_left=None):
 
     cur_y = y + 24
 
-    LEGEND_ICONS = {
-        "Guide Agent": "agentIcon.svg",
-        "Evacuee": "evacueeIcon.svg",
-    }
-
-    for name, color, is_circle in legend_items:
+    for name, color, cell_type in legend_items:
         center_y = cur_y + item_h // 2
-        if name in LEGEND_ICONS:
-            icon = get_entity_icon(LEGEND_ICONS[name], 14)
+        if cell_type is not None:
+            icon = get_cell_icon(cell_type, 14)
             if icon is not None:
                 screen.blit(icon, icon.get_rect(center=(x + pad_x + 5, center_y)))
             else:
                 pygame.draw.circle(screen, color, (x + pad_x + 5, center_y), 5)
                 pygame.draw.circle(screen, (255, 255, 255), (x + pad_x + 5, center_y), 5, 1)
-        elif is_circle:
-            pygame.draw.circle(screen, color, (x + pad_x + 5, center_y), 5)
-            pygame.draw.circle(screen, (255, 255, 255), (x + pad_x + 5, center_y), 5, 1)
         elif name == "Hazard":
             h_rect = pygame.Rect(x + pad_x, center_y - 5, 11, 11)
             pygame.draw.rect(screen, color, h_rect, border_radius=2)

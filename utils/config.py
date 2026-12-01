@@ -18,6 +18,7 @@ cluster_size = 2  # Radius of a normal cluster, giving a 5x5 block.
 
 drone_vision_radius = 8
 evacuee_vision_radius = 10
+evacuee_exit_vision_radius = 15
 q_table_path = str(PROJECT_ROOT / "models" / "evacuee_q_table.npy")
 drone_model_path = str(PROJECT_ROOT / "models" / "bestModelDNQNEW.pt")
 
