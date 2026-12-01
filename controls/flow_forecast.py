@@ -50,9 +50,9 @@ class FlowForecast:
                 self.positions.pop(drone, None)
                 self.move_rates.pop(drone, None)
         self.group_sizes = Counter(
-            evacuee.assigned_drone_id
-            for evacuee in simulation.evacuees
-            if evacuee.assigned_drone_id is not None
+            drone.drone_id
+            for person in simulation.evacuees
+            if (drone := simulation.drone_followers.get(person)) in active
         )
 
     def group_size(self, drone):
@@ -108,8 +108,9 @@ class FlowForecast:
         return list(route)
 
     def free_at(self, doorway, arrival, exclude=None):
-        capacity = doorway.effective_capacity()
-        free = self.tick + doorway.queue_ticks if doorway.queue > 0 else self.tick
+        observed = self.door_flow.forecast_doorway(doorway)
+        capacity = observed.effective_capacity()
+        free = self.tick + observed.queue_ticks
         others = [
             (other, other_arrival, size)
             for other, other_arrival, size in self.reservations.get(doorway.key, ())
@@ -122,7 +123,7 @@ class FlowForecast:
         return max(0.0, self.free_at(doorway, arrival, exclude) - arrival)
 
     def pass_ticks(self, doorway, size):
-        return size / doorway.effective_capacity()
+        return size / self.door_flow.forecast_doorway(doorway).effective_capacity()
 
     def finish_time(self, drone, route):
         if not route:
@@ -149,7 +150,7 @@ class FlowForecast:
             if data.get("weight", 1.0) >= HAZARD_WEIGHT:
                 continue
             data["weight"] = self.travel_cells(node_u, node_v) * pace
-        if self.door_flow is None or drone is None or start_node not in graph:
+        if self.door_flow is None or drone is None or not self.group_size(drone) or start_node not in graph:
             return
         size = max(1, self.group_size(drone))
         distances = nx.single_source_dijkstra_path_length(graph, start_node, weight="weight")
@@ -195,7 +196,7 @@ class FlowRerouter:
             world.flow_forecast = FlowForecast(world)
         forecast = world.flow_forecast
         forecast.observe(simulation)
-        congested = [doorway.key for doorway in world.door_flow.newly_congested]
+        congested = [doorway.key for doorway in world.door_flow.newly_congested_for_drones]
         periodic = simulation.step_count % config.flow_forecast_interval == 0
         if not periodic and not congested:
             return []

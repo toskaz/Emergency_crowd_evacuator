@@ -8,3 +8,4 @@ class Tool(IntEnum):
     DRONE = 4
     STAIRS = 5
     ERASER = 6
+    SMART_EVACUEE = 7

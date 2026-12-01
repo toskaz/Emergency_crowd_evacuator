@@ -72,6 +72,7 @@ def run(build, seed, flow, reroute):
     rng = random.Random(seed)
     random.seed(seed)
     simulation = build(rng)
+    simulation.evacuee_rng.seed(seed)
     world = simulation.grid_world
     evacuees = QLearningFollowController()
     evacuees.load(config.q_table_path)
@@ -81,13 +82,20 @@ def run(build, seed, flow, reroute):
     rerouter = FlowRerouter(coordinator)
     start_count = len(simulation.evacuees)
     exit_steps = []
+
+    def independent_actions(routes, agents):
+        return drones.get_actions(simulation, routes, agents=agents, assigned_only=True)
+
     for step in range(1, MAX_STEPS + 1):
         if not simulation.evacuees:
             break
-        rerouter.step(simulation, routes, drones)
         before = simulation.evacuated_count
-        evacuee_actions = evacuees.get_actions(simulation)
-        drone_actions = drones.get_actions(simulation, routes)
+        evacuee_actions = evacuees.get_actions(
+            simulation, coordinator=coordinator, route_actions=independent_actions
+        )
+        coordinator.refresh_drone_routes(simulation.drones)
+        rerouter.step(simulation, routes, drones)
+        drone_actions = drones.get_actions(simulation, routes, assigned_only=True)
         simulation.step(evacuee_actions, drone_actions)
         exit_steps += [step] * (simulation.evacuated_count - before)
     door_flow = world.door_flow

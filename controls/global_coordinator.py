@@ -1,19 +1,34 @@
 from collections import deque
+from dataclasses import dataclass, field
 import logging
 import math
 
 import networkx as nx
 
+from controls.line_of_sight import can_see
+from graph_approach.navigation_graphx import NavigationGraphx
 from grids.cluster import ClusterType
 from utils import config
 
 logger = logging.getLogger(__name__)
 
 
+@dataclass
+class EvacueeRoute:
+    exit_node: tuple | None = None
+    route: list = field(default_factory=list)
+    blocked: dict = field(default_factory=dict)
+    initialized: bool = False
+    closest_exit: bool = False
+    last_request: tuple | None = None
+
+
 class GlobalCoordinator:
     def __init__(self, grid_world, routing_algorithm="Dijkstra"):
         self.world = grid_world
         self.drone_routes = {}
+        self._drones_awaiting_replan = set()
+        self.reset_evacuee_routes()
         self.routing_algorithm = routing_algorithm
         if self.world and hasattr(self.world, "navigation_graph") and self.world.navigation_graph:
             self.world.navigation_graph.algorithm = routing_algorithm
@@ -31,21 +46,149 @@ class GlobalCoordinator:
             if cluster.type is ClusterType.EXIT
         ]
 
-    def get_drone_cluster(self, drone):
-        floor_id = getattr(drone, "floor_id", 0)
+    def reset_evacuee_routes(self):
+        self.evacuee_routes = {}
+        self._evacuee_topology = None
+        self._static_graph = None
+        self._exit_cells = {}
+        self._blockages = {}
+        self._blockage_maps = ()
+
+    def observe_evacuees(self, simulation):
+        world = self.world
+        if self._evacuee_topology is not world.navigation_graph or self._static_graph is None:
+            self.reset_evacuee_routes()
+            self._evacuee_topology = world.navigation_graph
+            self._static_graph = NavigationGraphx(world.floors).G
+            self._exit_cells = {
+                node: sorted(world.floors[node[0]].cluster_grid.clusters[node[1]].cells)
+                for node in sorted(self.get_exit_nodes())
+            }
+        active = set(simulation.evacuees)
+        for person in self.evacuee_routes.keys() - active:
+            del self.evacuee_routes[person]
+
+        blockage_maps = tuple(floor.distance_map for floor in world.floors.values())
+        if (len(blockage_maps) != len(self._blockage_maps)
+                or any(current is not previous
+                       for current, previous in zip(blockage_maps, self._blockage_maps))):
+            self._blockages = {
+                (floor_id, cluster_id): blocked
+                for floor_id, floor in world.floors.items()
+                for cluster_id, cluster in enumerate(floor.cluster_grid.clusters)
+                if (blocked := tuple(cell for cell in cluster.cells
+                                     if floor.temporary_wall_grid.get(*cell)))
+            }
+            self._blockage_maps = blockage_maps
+        for person in simulation.evacuees:
+            if person.in_stair_transit or simulation.touching_exit(person):
+                continue
+            state = self.evacuee_routes.setdefault(person, EvacueeRoute(closest_exit=person.smart))
+            start = self.get_agent_cluster(person)
+            if start not in self._static_graph:
+                continue
+            if not state.initialized:
+                state.initialized = True
+                if not person.smart:
+                    reachable = nx.node_connected_component(self._static_graph, start)
+                    exits = [node for node in self._exit_cells if node in reachable]
+                    if exits:
+                        state.exit_node = simulation.evacuee_rng.choice(exits)
+                        state.route = self._shortest_evacuee_route(
+                            self._static_graph, start, [state.exit_node]
+                        )
+            self._observe_blockages(person, start, state)
+
+    def _observe_blockages(self, person, start, state):
+        def observable(node, cells):
+            return node[0] == start[0] and (
+                node == start or self._static_graph.has_edge(start, node)
+                or any(can_see(self.world, start[0], person.grid_x, person.grid_y, *cell,
+                               see_blockage=True) for cell in cells)
+            )
+
+        for node, cells in list(state.blocked.items()):
+            if node not in self._blockages and observable(node, cells):
+                del state.blocked[node]
+        for node, cells in self._blockages.items():
+            if node not in state.blocked and observable(node, cells):
+                state.blocked[node] = cells
+
+    def evacuee_route(self, person):
+        start = self.get_agent_cluster(person)
+        state = self.evacuee_routes.get(person)
+        if state is None or start not in self._static_graph:
+            return []
+
+        remaining = state.route[state.route.index(start):] if start in state.route else []
+        blocked_route = (state.blocked.keys() & set(remaining or state.route)) - {start}
+        if blocked_route:
+            state.closest_exit = True
+            state.exit_node = None
+            state.route = []
+            remaining = []
+
+        visible_exits = []
+        if not person.smart:
+            visible_exits = [
+                node for node, cells in self._exit_cells.items()
+                if node[0] == start[0]
+                and any(can_see(self.world, start[0], person.grid_x, person.grid_y, *cell,
+                                radius=config.evacuee_exit_vision_radius)
+                        for cell in cells)
+            ]
+        request = (start, state.exit_node, frozenset(state.blocked), tuple(visible_exits))
+        if not blocked_route and request == state.last_request:
+            return state.route
+        state.last_request = None if blocked_route else request
+
+        allowed = nx.subgraph_view(
+            self._static_graph, filter_node=lambda node: node == start or node not in state.blocked
+        )
+        if visible_exits and not blocked_route:
+            visible_route = self._shortest_evacuee_route(allowed, start, visible_exits)
+            if visible_route:
+                state.route = visible_route
+                state.exit_node = visible_route[-1]
+                return state.route
+        if remaining:
+            return state.route
+        exits = self._exit_cells if state.closest_exit else [state.exit_node]
+        state.route = self._shortest_evacuee_route(allowed, start, exits)
+        if not state.route and not state.closest_exit and state.blocked:
+            state.closest_exit = True
+            state.exit_node = None
+            state.route = self._shortest_evacuee_route(allowed, start, self._exit_cells)
+        if state.closest_exit:
+            state.exit_node = state.route[-1] if state.route else None
+        return state.route
+
+    @staticmethod
+    def _shortest_evacuee_route(graph, start, exits):
+        exits = sorted(node for node in exits if node in graph)
+        if not exits:
+            return []
+        try:
+            _, path = nx.multi_source_dijkstra(graph, exits, target=start)
+        except nx.NetworkXNoPath:
+            return []
+        return path[::-1]
+
+    def get_agent_cluster(self, agent):
+        floor_id = getattr(agent, "floor_id", 0)
         floor = self.world.floors.get(floor_id)
         if floor is None:
             return None
         cluster_grid = floor.cluster_grid
 
-        cluster_id = cluster_grid.get(drone.grid_x, drone.grid_y)
+        cluster_id = cluster_grid.get(agent.grid_x, agent.grid_y)
         if cluster_id is not None and cluster_id >= 0:
             return (floor_id, cluster_id)
 
         for radius in (1, 2):
             for dy in range(-radius, radius + 1):
                 for dx in range(-radius, radius + 1):
-                    nx_pos, ny_pos = drone.grid_x + dx, drone.grid_y + dy
+                    nx_pos, ny_pos = agent.grid_x + dx, agent.grid_y + dy
                     if not floor.map_grid.in_bounds(nx_pos, ny_pos):
                         continue
                     cid = cluster_grid.get(nx_pos, ny_pos)
@@ -53,6 +196,9 @@ class GlobalCoordinator:
                         return (floor_id, cid)
 
         return None
+
+    def get_drone_cluster(self, drone):
+        return self.get_agent_cluster(drone)
 
     def request_route(self, drone, current_cluster_node=None):
         if current_cluster_node is None:
@@ -94,6 +240,7 @@ class GlobalCoordinator:
 
     def plan_initial_routes(self, drones):
         self.drone_routes.clear()
+        self._drones_awaiting_replan.clear()
         self.update_graph_passability()
 
         for drone in drones:
@@ -108,6 +255,7 @@ class GlobalCoordinator:
 
         for drone in drones:
             if getattr(drone, "in_stair_transit", False):
+                self._drones_awaiting_replan.add(drone)
                 logger.debug("Coordinator: Drone %s is in stair transit; deferring replan until arrival.", drone)
                 continue
             drone_cluster = self.get_drone_cluster(drone)
@@ -120,6 +268,17 @@ class GlobalCoordinator:
                 replanned_drones.append(drone)
 
         return self.drone_routes, replanned_drones
+
+    def refresh_drone_routes(self, drones):
+        self._drones_awaiting_replan.intersection_update(drones)
+        for drone in drones:
+            if drone.in_stair_transit:
+                continue
+            start = self.get_drone_cluster(drone)
+            route = self.drone_routes.get(drone, ())
+            if drone in self._drones_awaiting_replan or (route and start not in route):
+                self._drones_awaiting_replan.discard(drone)
+                self.request_route(drone, start)
 
     def _is_remaining_route_passable(self, drone_cluster, route):
         if not route or drone_cluster is None:

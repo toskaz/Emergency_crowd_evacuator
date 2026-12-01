@@ -123,13 +123,20 @@ class DQNDroneController:
         if self.astar is not None:
             self.astar.reset()
 
-    def get_actions(self, simulation, routes):
+    def get_actions(self, simulation, routes, *, agents=None, assigned_only=False):
         if self.astar is not None:
-            active = set(simulation.drones)
+            active = set(simulation.drones) | set(simulation.evacuees)
             for drone in self.recent_positions.keys() - active:
                 self.recent_positions.pop(drone)
                 self.recovery_until.pop(drone, None)
-            return self.astar.get_actions(simulation, routes, policy=self._runtime_action)
+                self.frame_history.pop(drone, None)
+                self.assigned_routes.pop(drone, None)
+                self.route_targets.pop(drone, None)
+                self.route_cursors.pop(drone, None)
+            return self.astar.get_actions(
+                simulation, routes, policy=self._runtime_action,
+                agents=agents, assigned_only=assigned_only,
+            )
 
         actions = []
         for drone in simulation.drones:
@@ -154,8 +161,8 @@ class DQNDroneController:
             actions.append(action)
         return actions
 
-    def _runtime_action(self, simulation, drone, route, waiting):
-        state, route_ids = self._observe(simulation, drone, route)
+    def _runtime_action(self, simulation, drone, route, waiting, *, assigned_only=False):
+        state, route_ids = self._observe(simulation, drone, route, static=assigned_only)
         recovering = self._recovering_from_loop(simulation, drone)
         if waiting:
             return Action.STAY, None
@@ -170,9 +177,9 @@ class DQNDroneController:
         if recovering:
             return None  # Let A* choose the movement for this tick.
 
-        legal_actions = self._legal_actions(simulation, drone)
+        legal_actions = self._legal_actions(simulation, drone, assigned=assigned_only)
         if not legal_actions:
-            return Action.STAY, None
+            return None if assigned_only else (Action.STAY, None)
         action = self._select_action(state, legal_actions, drone, route_ids, simulation)
         dx, dy = ACTION_DIRECTIONS[action]
         return action, (drone.floor_id, drone.grid_x + dx, drone.grid_y + dy)
@@ -403,12 +410,16 @@ class DQNDroneController:
     def _sample_replay(self, batch_size=BATCH_SIZE):
         return random.sample(self.replay_buffer, batch_size)
 
-    def _observe(self, simulation, drone, route):
+    def _observe(self, simulation, drone, route, *, static=False):
         world = simulation.grid_world
+        walkable = world.can_walk_on_layout if static else world.can_move_to
         floor = world.floors[drone.floor_id]
         cluster_grid = floor.cluster_grid
         route = list(route)
-        if self.assigned_routes.get(drone) != tuple(route):
+        tick = simulation.step_count
+        previous = self.frame_history.get(drone)
+        if (self.assigned_routes.get(drone) != tuple(route)
+                or (static and previous is not None and tick > previous[0] + 1)):
             self._flush_returns(drone)
             self.route_cursors.pop(drone, None)
         self.assigned_routes[drone] = tuple(route)
@@ -433,20 +444,18 @@ class DQNDroneController:
                 if not floor.map_grid.in_bounds(x, y):
                     state[0, py, px] = 1.0
                     continue
-                state[0, py, px] = not world.can_move_to(x, y, drone.floor_id)
+                state[0, py, px] = not walkable(x, y, drone.floor_id)
                 state[1, py, px] = target_node is not None and (drone.floor_id, cluster_grid.get(x, y)) == target_node
         offsets = np.zeros(2, dtype=np.float32)
         if target_node is not None and target_node[0] == drone.floor_id:
             cells = floor.cluster_grid.clusters[target_node[1]].cells
-            walkable = [(cx, cy) for cx, cy in cells if world.can_move_to(cx, cy, drone.floor_id)]
-            if walkable:
+            target_cells = [(cx, cy) for cx, cy in cells if walkable(cx, cy, drone.floor_id)]
+            if target_cells:
                 center_x = sum((cx for cx, _ in cells)) / len(cells)
                 center_y = sum((cy for _, cy in cells)) / len(cells)
-                target_x, target_y = min(walkable, key=lambda cell: ((cell[0] - center_x) ** 2 + (cell[1] - center_y) ** 2, cell[1], cell[0]))
+                target_x, target_y = min(target_cells, key=lambda cell: ((cell[0] - center_x) ** 2 + (cell[1] - center_y) ** 2, cell[1], cell[0]))
                 offsets[:] = ((target_x - drone.grid_x) / floor.map_grid.width, (target_y - drone.grid_y) / floor.map_grid.height)
-        tick = simulation.step_count
-        previous = self.frame_history.get(drone)
-        if previous is None:
+        if previous is None or tick > previous[0] + 1:
             frames = deque((state.copy() for _ in range(HISTORY_FRAMES)), maxlen=HISTORY_FRAMES)
         else:
             observed_tick, frames = previous
@@ -457,10 +466,14 @@ class DQNDroneController:
         self.frame_history[drone] = (tick, frames)
         return ({'map': np.concatenate(tuple(frames), axis=0), 'features': offsets}, route_ids)
 
-    def _legal_actions(self, simulation, drone):
-        if drone not in simulation.drones or simulation.touching_exit(drone) or drone.in_stair_transit:
+    def _legal_actions(self, simulation, drone, *, assigned=False):
+        if ((not assigned and drone not in simulation.drones)
+                or simulation.touching_exit(drone) or drone.in_stair_transit):
             return [Action.STAY]
         world = simulation.grid_world
+        floor = world.floors[drone.floor_id]
+        current = (drone.floor_id, floor.cluster_grid.get(drone.grid_x, drone.grid_y))
+        target = self.route_targets.get(drone)
         legal_actions = []
         for action, (dx, dy) in ACTION_DIRECTIONS.items():
             if action == Action.STAY:
@@ -468,6 +481,8 @@ class DQNDroneController:
             x = drone.grid_x + dx
             y = drone.grid_y + dy
             if not world.can_move_to(x, y, drone.floor_id):
+                continue
+            if assigned and (drone.floor_id, floor.cluster_grid.get(x, y)) not in (current, target):
                 continue
             legal_actions.append(action)
         return legal_actions
@@ -484,7 +499,7 @@ class DQNDroneController:
             raise RuntimeError('Drone has no legal movement action')
         self.decision_count += 1
         epsilon = self.epsilon if self.training else 0.0
-        if random.random() < epsilon:
+        if epsilon > 0 and random.random() < epsilon:
             return self._explore(legal_actions, drone)
         with torch.no_grad():
             q_values = self.policy_network(self._state_batch((state,)))[0].cpu().numpy()

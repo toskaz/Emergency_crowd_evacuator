@@ -156,9 +156,25 @@ class ProgramContext:
         options.rl_drones = use_model
         return True
 
+    def movement_controller(self):
+        return self.rl_drone_controller if self.simulation_options.rl_drones else self.drone_controller
+
     def autonomous_drone_actions(self):
-        controller = self.rl_drone_controller if self.simulation_options.rl_drones else self.drone_controller
-        return controller.get_actions(self.simulation, self.drone_routes)
+        self.coordinator.refresh_drone_routes(self.simulation.drones)
+        self.reroute_for_door_flow()
+        return self.movement_controller().get_actions(
+            self.simulation, self.drone_routes, assigned_only=True
+        )
+
+    def autonomous_evacuee_actions(self):
+        controller = self.movement_controller()
+        return self.rl_evacuee_controller.get_actions(
+            self.simulation,
+            coordinator=self.coordinator,
+            route_actions=lambda routes, agents: controller.get_actions(
+                self.simulation, routes, agents=agents, assigned_only=True
+            ),
+        )
 
     def initialize_world(self, map_grid):
         if self.simulation is None:

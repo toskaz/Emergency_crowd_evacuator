@@ -2,7 +2,8 @@ from map.cell import CellType
 from utils.config import evacuee_vision_radius
 
 
-def can_see(world, floor_id, from_x, from_y, to_x, to_y, radius=evacuee_vision_radius):
+def can_see(world, floor_id, from_x, from_y, to_x, to_y, radius=evacuee_vision_radius,
+            *, see_blockage=False):
     if not is_within_vision(from_x, from_y, to_x, to_y, radius=radius):
         return False
 
@@ -10,7 +11,8 @@ def can_see(world, floor_id, from_x, from_y, to_x, to_y, radius=evacuee_vision_r
     for x, y in line_cells(from_x, from_y, to_x, to_y):
         if (
             floor.wall_and_exit_grid.get(x, y) == CellType.WALL
-            or floor.temporary_wall_grid.get(x, y)
+            or (floor.temporary_wall_grid.get(x, y)
+                and (not see_blockage or (x, y) != (to_x, to_y)))
         ):
             return False
     return True

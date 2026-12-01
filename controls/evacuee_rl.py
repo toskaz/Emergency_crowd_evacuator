@@ -21,7 +21,7 @@ BLOCKED_PATTERNS = 16
 
 EXIT_REACH = 10
 PATH_SEARCH_LIMIT = 80
-PANIC_CHANCE = 0.65
+GUIDE_SEARCH_TICKS = 12
 GROUP_SWITCH_TICKS = 30
 
 LEARNING_RATE = 0.1
@@ -40,6 +40,7 @@ HOLD_REWARD = 0.02
 class GuideSighting:
     guide: Drone | Evacuee
     position: tuple[int, int, int]
+    tick: int = 0
 
 
 class QLearningFollowController:
@@ -75,17 +76,21 @@ class QLearningFollowController:
         self.q_table = np.load(path)
         return True
 
-    def get_actions(self, simulation):
+    def get_actions(self, simulation, *, coordinator=None, route_actions=None):
         for evacuee in self.last_seen.keys() - set(simulation.evacuees):
             self.last_seen.pop(evacuee)
+        if coordinator is not None:
+            return self._simulation_actions(simulation, coordinator, route_actions)
         leaders = self._find_leaders(simulation)
         tick = simulation.step_count
         active_streaks = {}
+        simulation.drone_followers = {}
         for evacuee, leader in leaders.items():
             if leader is not None:
                 evacuee.has_been_guided = True
             while leader in leaders:
                 leader = leaders[leader]
+            simulation.drone_followers[evacuee] = leader
             group_id = leader.drone_id
             if group_id is None or group_id == evacuee.assigned_drone_id:
                 continue
@@ -102,6 +107,127 @@ class QLearningFollowController:
         self._group_follow_streaks = active_streaks
         return [self.decide(simulation, evacuee, leaders.get(evacuee)) for evacuee in simulation.evacuees]
 
+    def _simulation_actions(self, simulation, coordinator, route_actions):
+        world = simulation.grid_world
+        tick = simulation.step_count
+        people = simulation.evacuees
+        order = {agent: index for index, agent in enumerate([*simulation.drones, *people])}
+        drones = [drone for drone in simulation.drones if not drone.in_stair_transit]
+        drone_set = set(simulation.drones)
+        links = {}
+        visible_leaders = {}
+        guides = []
+        actions = {}
+        routes = {}
+        coordinator.observe_evacuees(simulation)
+
+        def visible_guide(person, candidates):
+            sighting = self.last_seen.get(person)
+            return nearest_visible(world, person, candidates, key=lambda guide: (
+                sighting is None or sighting.guide is not guide,
+                manhattan(person, guide), order[guide],
+            ))
+
+        def follow_guide(person, guide):
+            self.last_seen[person] = GuideSighting(
+                guide, (guide.floor_id, guide.grid_x, guide.grid_y), tick
+            )
+            person.has_been_guided = True
+            links[person] = guide
+            visible_leaders[person] = guide
+            actions[person] = self._follow_visible(world, person, guide)
+
+        def search_for_guide(person):
+            sighting = self.last_seen.get(person)
+            if sighting is not None and tick - sighting.tick <= GUIDE_SEARCH_TICKS:
+                action = self._search_last_seen(world, person)
+                if action is not None:
+                    links[person] = sighting.guide
+                    actions[person] = action
+                    return True
+            self.last_seen.pop(person, None)
+            return False
+
+        for person in people:
+            if person.in_stair_transit or simulation.touching_exit(person):
+                actions[person] = Action.STAY
+                sighting = self.last_seen.get(person)
+                if sighting is not None and (person.in_stair_transit or tick - sighting.tick <= GUIDE_SEARCH_TICKS):
+                    links[person] = sighting.guide
+                continue
+            guide = visible_guide(person, drones)
+            if guide is not None:
+                follow_guide(person, guide)
+                guides.append(person)
+            elif person.smart and not search_for_guide(person):
+                routes[person] = coordinator.evacuee_route(person)
+                if routes[person]:
+                    guides.append(person)
+            elif person.smart:
+                guides.append(person)
+
+        # Grow chains outwards from drones and smart guides so chains cannot cycle.
+        waiting = [person for person in people if person not in actions and person not in routes]
+        while waiting:
+            attached = []
+            for person in waiting:
+                guide = visible_guide(person, guides)
+                if guide is not None:
+                    follow_guide(person, guide)
+                    guides.append(person)
+                    attached.append(person)
+            if not attached:
+                break
+            waiting = [person for person in waiting if person not in actions]
+        for person in waiting:
+            if not search_for_guide(person):
+                routes[person] = coordinator.evacuee_route(person)
+
+        drone_followers = {}
+        for person in links:
+            guide = person
+            seen = set()
+            while guide in links and guide not in seen:
+                seen.add(guide)
+                guide = links[guide]
+            if guide in drone_set:
+                drone_followers[person] = guide
+        simulation.drone_followers = drone_followers
+        agents = [person for person in people if person in routes]
+        if agents:
+            actions.update(zip(agents, route_actions(routes, agents)))
+        self._yield_to_movement(world, actions, visible_leaders)
+        return [actions[person] for person in people]
+
+    def _yield_to_movement(self, world, actions, leaders):
+        requests = {}
+        for person in sorted(actions, key=lambda person: not person.smart):
+            action = actions[person]
+            if action in (Action.STAY, Action.USE_STAIRS):
+                continue
+            dx, dy = ACTION_DIRECTIONS[action]
+            destination = (person.floor_id, person.grid_x + dx, person.grid_y + dy)
+            requests.setdefault(destination, person)
+
+        for person, guide in leaders.items():
+            position = (person.floor_id, person.grid_x, person.grid_y)
+            mover = requests.get(position)
+            if mover is None or actions[person] != Action.STAY:
+                continue
+            occupancy = world.floors[person.floor_id].evacuee_occupancy_grid
+            options = []
+            for move in movement_options(world, person)[1:]:
+                dx, dy = ACTION_DIRECTIONS[move]
+                x, y = person.grid_x + dx, person.grid_y + dy
+                occupant = occupancy.get(x, y)
+                if occupant is mover or (occupant is None and (person.floor_id, x, y) not in requests):
+                    options.append(move)
+            if options:
+                action = self.follow(world, person, guide, candidates=options)
+                dx, dy = ACTION_DIRECTIONS[action]
+                requests[person.floor_id, person.grid_x + dx, person.grid_y + dy] = person
+                actions[person] = action
+
     def decide(self, simulation, evacuee, leader):
         if getattr(evacuee, "in_stair_transit", False):
             return Action.STAY
@@ -112,6 +238,9 @@ class QLearningFollowController:
             return self.follow_last_seen(world, evacuee)
 
         self.last_seen[evacuee] = GuideSighting(leader, (leader.floor_id, leader.grid_x, leader.grid_y))
+        return self._follow_visible(world, evacuee, leader)
+
+    def _follow_visible(self, world, evacuee, leader):
         landing = world.stair_cluster_at(evacuee.floor_id, evacuee.grid_x, evacuee.grid_y)
         if (
             landing is not None
@@ -142,47 +271,67 @@ class QLearningFollowController:
             return x, y, None
         return None
 
-    def follow(self, world, evacuee, leader):
+    def follow(self, world, evacuee, leader, *, candidates=None):
         state = observe(world, evacuee, leader)
-        action = self.choose_action(state, movement_options(world, evacuee))
+        distance = manhattan(evacuee, leader)
+
+        def tie_break(move):
+            dx, dy = ACTION_DIRECTIONS[move]
+            remaining = (
+                abs(leader.grid_x - evacuee.grid_x - dx)
+                + abs(leader.grid_y - evacuee.grid_y - dy)
+            )
+            if distance <= 2:
+                return move == Action.STAY, -remaining
+            return remaining < distance, -remaining
+
+        if candidates is None:
+            candidates = movement_options(world, evacuee)
+        action = self.choose_action(state, candidates, tie_break=tie_break)
         if self.learning:
             target = (leader.floor_id, leader.grid_x, leader.grid_y)
             position = (evacuee.floor_id, evacuee.grid_x, evacuee.grid_y)
-            old_distance = manhattan(evacuee, leader)
             can_approach = any(
                 abs(leader.grid_x - evacuee.grid_x - ACTION_DIRECTIONS[move][0])
-                + abs(leader.grid_y - evacuee.grid_y - ACTION_DIRECTIONS[move][1]) < old_distance
+                + abs(leader.grid_y - evacuee.grid_y - ACTION_DIRECTIONS[move][1]) < distance
                 for move in legal_moves(state) if move != Action.STAY
             )
             self.pending[evacuee] = (state, action, target, position, can_approach)
         return action
 
-    def choose_action(self, state, candidates=MOVES):
-        if random.random() < self.epsilon:
+    def choose_action(self, state, candidates=MOVES, *, tie_break=None):
+        if self.learning and self.epsilon > 0 and random.random() < self.epsilon:
             return random.choice(candidates)
         values = self.q_table[state]
         best_value = max(values[int(move)] for move in candidates)
-        best_moves = [move for move in candidates if values[int(move)] == best_value]
-        return random.choice(best_moves)
+        best = [move for move in candidates if values[int(move)] == best_value]
+        if tie_break is not None and len(best) > 1:
+            return max(best, key=lambda move: (tie_break(move), -int(move)))
+        return min(best, key=int)
 
     def follow_last_seen(self, world, evacuee):
+        action = self._search_last_seen(world, evacuee)
+        if action is not None:
+            return action
+        self.last_seen.pop(evacuee, None)
+        visible_exit = self.nearest_visible_exit(world, evacuee)
+        if visible_exit is not None:
+            return self.step_closer(world, evacuee, *visible_exit)
+        return step_towards_exit(world, evacuee)
+
+    def _search_last_seen(self, world, evacuee):
         target = self._search_target(world, evacuee)
         if target is not None:
             target_x, target_y, stairs = target
             if stairs is not None and stairs == world.stair_cluster_at(
                 evacuee.floor_id, evacuee.grid_x, evacuee.grid_y
             ) and world.stair_arrival(evacuee, "evacuee") is not None:
-                self.last_seen.pop(evacuee)
                 return Action.USE_STAIRS
             action = self._step_towards_sighting(world, evacuee, target_x, target_y)
             if action != Action.STAY:
                 return action
 
-        self.last_seen.pop(evacuee, None)
-        visible_exit = self.nearest_visible_exit(world, evacuee)
-        if visible_exit is not None:
-            return self.step_closer(world, evacuee, *visible_exit)
-        return panic(world, evacuee)
+        return None
 
     def _step_towards_sighting(self, world, evacuee, target_x, target_y):
         action = self.step_closer(world, evacuee, target_x, target_y)
@@ -331,7 +480,7 @@ def find_leaders(simulation, *, following_only=False, required_guides=None):
             return leaders
 
 
-def nearest_visible(world, evacuee, candidates, required_guide=None):
+def nearest_visible(world, evacuee, candidates, required_guide=None, *, key=None):
     visible = [
         candidate
         for candidate in candidates
@@ -341,7 +490,7 @@ def nearest_visible(world, evacuee, candidates, required_guide=None):
     ]
     if not visible:
         return None
-    return min(visible, key=lambda candidate: manhattan(evacuee, candidate))
+    return min(visible, key=key or (lambda candidate: manhattan(evacuee, candidate)))
 
 
 def observe(world, evacuee, leader):
@@ -393,12 +542,6 @@ def legal_moves(state):
 
 def movement_options(world, evacuee):
     return legal_moves((0, 0, blocked_pattern(world, evacuee, include_people=False)))
-
-
-def panic(world, evacuee):
-    if random.random() < PANIC_CHANCE:
-        return random.choice(movement_options(world, evacuee))
-    return step_towards_exit(world, evacuee)
 
 
 def find_exit_cells(world, floor_id):

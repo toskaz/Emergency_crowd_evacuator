@@ -37,6 +37,7 @@ class Color(Enum):
     EMPTY = (230, 233, 238)        # Lekko przygaszone jasne tło mapy (mniej męczy oczy)
     WALL = (28, 30, 34)            # Ciemne ściany
     EVACUEE = (37, 99, 235)        # Wyraźny królewski błękit dla ewakuowanych
+    SMART_EVACUEE = (126, 34, 206)
     DRONE = (245, 158, 11)         # Złoto-bursztynowy dla Guide Agent (zamiast czerwieni, żeby nie mylił się z zagrożeniem)
     EXIT = (0, 235, 23)            # Neonowa zieleń z ekranu startowego (#00EB17)
     STAIRS = (234, 179, 8)         # Ciepły żółto-pomarańczowy dla schodów

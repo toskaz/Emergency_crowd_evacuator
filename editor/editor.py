@@ -1,7 +1,7 @@
 import pygame
 from editor.tool import Tool
 from grids.coordinates import pixel_to_grid
-from map.cell import CellType
+from map.cell import CellType, EVACUEE_CELLS
 
 def handle_map_editor(simulation, mouse_pos, button, selected_tool):
     if simulation.started:
@@ -31,6 +31,8 @@ def place(simulation, grid_x, grid_y, selected_tool):
         cell_type = CellType.EXIT
     elif selected_tool == Tool.EVACUEE:
         cell_type = CellType.EVACUEE
+    elif selected_tool == Tool.SMART_EVACUEE:
+        cell_type = CellType.SMART_EVACUEE
     elif selected_tool == Tool.DRONE:
         cell_type = CellType.DRONE
     elif selected_tool == Tool.STAIRS:
@@ -45,7 +47,8 @@ def place(simulation, grid_x, grid_y, selected_tool):
     if current is not None and current != CellType.EMPTY and current != cell_type:
         is_wall_on_exit = (cell_type == CellType.WALL and current == CellType.EXIT)
         is_exit_on_wall = (cell_type == CellType.EXIT and current == CellType.WALL)
-        if not (is_wall_on_exit or is_exit_on_wall):
+        is_evacuee_type_change = cell_type in EVACUEE_CELLS and current in EVACUEE_CELLS
+        if not (is_wall_on_exit or is_exit_on_wall or is_evacuee_type_change):
             simulation.last_editor_error = "Cannot place here: cell is already occupied!"
             simulation.last_editor_error_timer = pygame.time.get_ticks() + 2500
             return

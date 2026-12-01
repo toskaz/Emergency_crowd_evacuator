@@ -1,5 +1,6 @@
 import math
 from collections import defaultdict
+from copy import copy
 
 from grids.cluster import ClusterType
 from utils import config
@@ -85,6 +86,8 @@ class DoorFlow:
         self.waiting = {}
         self.moved = set()
         self.newly_congested = []
+        self.drone_followers = {}
+        self.newly_congested_for_drones = []
         self.doorways = []
         self.exit_budgets = None
         self._topology = None
@@ -105,6 +108,11 @@ class DoorFlow:
                 for cluster_id in doorway.approach_cluster_ids:
                     self.approach_of[(floor_id, cluster_id)].append(doorway)
         self._topology = self._current_topology()
+        self.forecast_doorways = {doorway.key: copy(doorway) for doorway in self.doorways}
+        self.newly_congested_for_drones = []
+
+    def forecast_doorway(self, doorway):
+        return self.forecast_doorways[doorway.key]
 
     def _current_topology(self):
         return tuple(
@@ -146,11 +154,16 @@ class DoorFlow:
         for entity, destination in moves.items():
             target = self._entered_doorway(entity, destination)
             if target is not None:
-                target.passed_this_tick += 1
+                self._record_passage(target, entity)
         return moves
 
     def record_moves(self, moves):
         self.moved.update(moves)
+
+    def _record_passage(self, doorway, entity):
+        doorway.passed_this_tick += 1
+        if entity in self.drone_followers:
+            self.forecast_doorway(doorway).passed_this_tick += 1
 
     def exit_departures(self, candidates):
         self.sync()
@@ -159,7 +172,7 @@ class DoorFlow:
                 doorway.key: doorway.allowed(self.tick) for doorway in self.doorways
             }
         budgets = self.exit_budgets
-        ordered = sorted(candidates, key=lambda entity: -self.waiting.get(entity, 0))
+        ordered = sorted(candidates, key=lambda entity: (not entity.smart, -self.waiting.get(entity, 0)))
         leaving = []
         for entity in ordered:
             doorway = self.doorway_at(entity.floor_id, entity.grid_x, entity.grid_y)
@@ -168,7 +181,7 @@ class DoorFlow:
                 continue
             if budgets[doorway.key] > 0:
                 budgets[doorway.key] -= 1
-                doorway.passed_this_tick += 1
+                self._record_passage(doorway, entity)
                 self.waiting.pop(entity, None)
                 leaving.append(entity)
             else:
@@ -177,8 +190,9 @@ class DoorFlow:
 
     def end_tick(self, evacuees):
         queues = defaultdict(int)
+        drone_queues = defaultdict(int)
         for evacuee in evacuees:
-            if evacuee in self.moved:
+            if evacuee in self.moved or evacuee.in_stair_transit:
                 continue
             floor = self.world.floors[evacuee.floor_id]
             cluster_id = floor.cluster_grid.get(evacuee.grid_x, evacuee.grid_y)
@@ -193,31 +207,17 @@ class DoorFlow:
                 touched.add(doorway.key)
             for key in touched:
                 queues[key] += 1
+                if evacuee in self.drone_followers:
+                    drone_queues[key] += 1
 
         self.newly_congested = []
-        smoothing = config.door_flow_smoothing
+        self.newly_congested_for_drones = []
         for doorway in self.doorways:
-            doorway.queue = queues.get(doorway.key, 0)
-            doorway.max_queue = max(doorway.max_queue, doorway.queue)
-            doorway.total_wait += doorway.queue
-            doorway.passed += doorway.passed_this_tick
-            if doorway.queue > 0:
-                observed = min(doorway.passed_this_tick, doorway.capacity)
-                doorway.measured_capacity += smoothing * (observed - doorway.measured_capacity)
-                doorway.measured_capacity = max(doorway.measured_capacity, 0.25 * doorway.capacity)
-            doorway.queue_ticks = doorway.queue / doorway.effective_capacity()
-            if (
-                doorway.queue >= config.door_congestion_min_people
-                and doorway.queue_ticks > config.door_congestion_ticks
-            ):
-                doorway.streak += 1
-            else:
-                doorway.streak = 0
-            was_congested = doorway.congested
-            doorway.congested = doorway.streak >= config.door_congestion_streak
-            if doorway.congested and not was_congested:
+            if self._update_queue(doorway, queues[doorway.key]):
                 self.newly_congested.append(doorway)
-            doorway.passed_this_tick = 0
+            forecast = self.forecast_doorway(doorway)
+            if self._update_queue(forecast, drone_queues[doorway.key]):
+                self.newly_congested_for_drones.append(forecast)
 
         active = set(evacuees)
         for entity in list(self.waiting):
@@ -226,6 +226,28 @@ class DoorFlow:
         self.moved = set()
         self.exit_budgets = None
         self.tick += 1
+
+    @staticmethod
+    def _update_queue(doorway, queue):
+        doorway.queue = queue
+        doorway.max_queue = max(doorway.max_queue, queue)
+        doorway.total_wait += queue
+        doorway.passed += doorway.passed_this_tick
+        if queue > 0:
+            observed = min(doorway.passed_this_tick, doorway.capacity)
+            doorway.measured_capacity += config.door_flow_smoothing * (
+                observed - doorway.measured_capacity
+            )
+            doorway.measured_capacity = max(doorway.measured_capacity, 0.25 * doorway.capacity)
+        doorway.queue_ticks = queue / doorway.effective_capacity()
+        if queue >= config.door_congestion_min_people and doorway.queue_ticks > config.door_congestion_ticks:
+            doorway.streak += 1
+        else:
+            doorway.streak = 0
+        was_congested = doorway.congested
+        doorway.congested = doorway.streak >= config.door_congestion_streak
+        doorway.passed_this_tick = 0
+        return doorway.congested and not was_congested
 
     def summary(self):
         return [

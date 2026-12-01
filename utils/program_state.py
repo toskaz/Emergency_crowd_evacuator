@@ -720,6 +720,10 @@ class MainMenuState(ProgramState):
                     continue
                 py = int(oy + r_idx * cell_px)
                 for c_idx, val in enumerate(row):
+                    try:
+                        val = CellType(val)
+                    except (ValueError, TypeError):
+                        continue
                     if val == 0:
                         continue
                     px = int(ox + c_idx * cell_px)
@@ -729,8 +733,10 @@ class MainMenuState(ProgramState):
                         col = self.SIGNAL_GREEN   # EXIT
                     elif val == 5:
                         col = (56, 189, 248)    # STAIRS
-                    elif val == 3:
+                    elif val == CellType.EVACUEE:
                         col = (250, 204, 21)    # EVACUEE
+                    elif val == CellType.SMART_EVACUEE:
+                        col = Color.SMART_EVACUEE.value
                     elif val == 4:
                         col = (244, 63, 94)     # DRONE
                     else:
@@ -3263,6 +3269,7 @@ class EditorState(ProgramState):
         self._btn_wall = None
         self._btn_eraser = None
         self._btn_evacuee = None
+        self._btn_smart_evacuee = None
         self._btn_drone = None
         self._btn_exit = None
         self._btn_stairs = None
@@ -3432,44 +3439,54 @@ class EditorState(ProgramState):
         gap = 8
         col1_x = tool_x
         col2_x = tool_x + col_w + gap
-        tool_h = 32
+        tool_y = 152
+        tool_h = 26
+        row_step = tool_h + 2
 
         self._btn_wall = pygame_gui.elements.UIButton(
-            pygame.Rect(col1_x, 152, col_w, tool_h),
+            pygame.Rect(col1_x, tool_y, col_w, tool_h),
             "Wall",
             manager=program.ui_manager,
             object_id="#tool_btn_selected" if self.selected_tool == Tool.WALL else "#tool_btn",
             tool_tip_text="Draw walls (Hold Shift + Drag for straight line)",
         )
         self._btn_eraser = pygame_gui.elements.UIButton(
-            pygame.Rect(col2_x, 152, col_w, tool_h),
+            pygame.Rect(col2_x, tool_y, col_w, tool_h),
             "Eraser",
             manager=program.ui_manager,
             object_id="#tool_btn_selected" if self.selected_tool == Tool.ERASER else "#tool_btn",
         )
         self._btn_evacuee = pygame_gui.elements.UIButton(
-            pygame.Rect(col1_x, 188, col_w, tool_h),
+            pygame.Rect(col1_x, tool_y + row_step, col_w, tool_h),
             "Evacuee",
             manager=program.ui_manager,
             object_id="#tool_btn_selected" if self.selected_tool == Tool.EVACUEE else "#tool_btn",
+            tool_tip_text="Place an uneducated evacuee",
         )
-        self._btn_drone = pygame_gui.elements.UIButton(
-            pygame.Rect(col2_x, 188, col_w, tool_h),
-            "Guide Agent",
+        self._btn_smart_evacuee = pygame_gui.elements.UIButton(
+            pygame.Rect(col2_x, tool_y + row_step, col_w, tool_h),
+            "Smart Evacuee",
             manager=program.ui_manager,
-            object_id="#tool_btn_selected" if self.selected_tool == Tool.DRONE else "#tool_btn",
+            object_id="#tool_btn_selected" if self.selected_tool == Tool.SMART_EVACUEE else "#tool_btn",
+            tool_tip_text="Place an evacuee who knows the building layout",
         )
         self._btn_exit = pygame_gui.elements.UIButton(
-            pygame.Rect(col1_x, 224, col_w, tool_h),
+            pygame.Rect(col1_x, tool_y + 2 * row_step, col_w, tool_h),
             "Exit",
             manager=program.ui_manager,
             object_id="#tool_btn_selected" if self.selected_tool == Tool.EXIT else "#tool_btn",
         )
         self._btn_stairs = pygame_gui.elements.UIButton(
-            pygame.Rect(col2_x, 224, col_w, tool_h),
+            pygame.Rect(col2_x, tool_y + 2 * row_step, col_w, tool_h),
             "Stairs",
             manager=program.ui_manager,
             object_id="#tool_btn_selected" if self.selected_tool == Tool.STAIRS else "#tool_btn",
+        )
+        self._btn_drone = pygame_gui.elements.UIButton(
+            pygame.Rect(col1_x, tool_y + 3 * row_step, col_w, tool_h),
+            "Guide Agent",
+            manager=program.ui_manager,
+            object_id="#tool_btn_selected" if self.selected_tool == Tool.DRONE else "#tool_btn",
         )
 
         active_floor = world.active_floor if world else None
@@ -3484,6 +3501,7 @@ class EditorState(ProgramState):
             "Random Crowd",
             manager=program.ui_manager,
             object_id="#btn_secondary",
+            tool_tip_text="Generate a new crowd of regular evacuees and keep smart evacuees",
         )
         act_y += 34
         self._btn_clear_entities = pygame_gui.elements.UIButton(
@@ -3928,6 +3946,9 @@ class EditorState(ProgramState):
             self._rebuild_ui(program)
         elif event.ui_element == self._btn_evacuee:
             self.selected_tool = Tool.EVACUEE
+            self._rebuild_ui(program)
+        elif event.ui_element == self._btn_smart_evacuee:
+            self.selected_tool = Tool.SMART_EVACUEE
             self._rebuild_ui(program)
         elif event.ui_element == self._btn_exit:
             self.selected_tool = Tool.EXIT
@@ -4662,12 +4683,12 @@ class SimulationRunningState(ProgramState):
 
             options = program.simulation_options
             if options.rl_evacuees and program.rl_evacuee_controller:
-                evacuee_actions = program.rl_evacuee_controller.get_actions(program.simulation)
+                evacuee_actions = program.autonomous_evacuee_actions()
             else:
+                program.simulation.drone_followers = {}
                 evacuee_actions = get_actions(program.simulation.evacuees, options.action)
 
             if options.autonomous_drones and program.drone_controller:
-                program.reroute_for_door_flow()
                 drone_actions = program.autonomous_drone_actions()
             else:
                 drone_actions = get_actions(program.simulation.drones, options.action)
