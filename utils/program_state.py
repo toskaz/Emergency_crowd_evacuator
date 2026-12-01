@@ -23,6 +23,7 @@ from graphics.fonts import get_font
 from graphics.renderer import draw_building_elevation
 from grids.coordinates import grid_to_pixel, grid_to_pixel_center, pixel_to_grid
 from grids.map_grid import Map_Grid
+from grids.sparse_grid import SparseGrid
 from map.cell import CellType
 from simulation import Simulation
 from utils.config import block_size, acceptance_threshold
@@ -486,8 +487,7 @@ class MainMenuState(ProgramState):
             program.transition_to(CalibrationState())
 
     def _action_new_blank_grid(self, program):
-        w, h = 300, 300
-        blank_grid = Map_Grid(w, h)
+        blank_grid = SparseGrid(CellType.EMPTY)
         program.initialize_world(blank_grid)
         program.transition_to(EditorState())
 
@@ -2647,33 +2647,52 @@ class CalibrationState(ProgramState):
         def _build_grid_for_floor(fl):
             gw, gh = fl.grid_dimensions
             if gw > 0 and gh > 0 and (fl.wall_cells or fl.loaded.source_type != "image"):
-                grid = Map_Grid(gw, gh, CellType.EMPTY)
+                offset_x = -(gw // 2)
+                offset_y = -(gh // 2)
+                grid = SparseGrid(CellType.EMPTY)
                 for cx, cy in fl.wall_cells:
-                    grid.add_wall(cx, cy)
+                    grid.add_wall(cx + offset_x, cy + offset_y)
                 if fl.detect_exits:
                     for cx, cy in fl.exit_cells:
-                        grid.add_exit(cx, cy)
+                        grid.add_exit(cx + offset_x, cy + offset_y)
             else:
-                grid = Map_Grid.from_image(
+                raw_grid = Map_Grid.from_image(
                     fl.image_path,
                     fl.block_size,
                     acceptance_threshold=fl.acceptance_threshold,
+                )
+                gw, gh = raw_grid.width, raw_grid.height
+                offset_x = -(gw // 2)
+                offset_y = -(gh // 2)
+                grid = SparseGrid.from_map_grid(
+                    raw_grid, offset_x=offset_x, offset_y=offset_y
                 )
             fl.update_cell_size()
             grid.cell_size_m = fl.cell_size_m
             grid.floor_height_m = getattr(fl, "floor_height_m", 3.0)
             ref_meta = fl.loaded.to_reference_metadata()
             ref_meta["block_size"] = int(fl.block_size)
+            ref_meta["plan_origin"] = [offset_x, offset_y]
+            ref_meta["plan_grid_size"] = [gw, gh]
             grid.plan_reference = ref_meta
             grid.reference_image = fl.loaded.reference_image
+            grid.plan_origin = (offset_x, offset_y)
+            grid.plan_grid_size = (gw, gh)
             return grid
 
         def _sync_world_floor_meta(floor_obj, grid, block_sz):
             floor_obj.floor_height_m = grid.floor_height_m
             floor_obj.plan_reference = grid.plan_reference
             floor_obj.reference_image = grid.reference_image
+            floor_obj.plan_origin = getattr(grid, "plan_origin", (0, 0))
+            pw, ph = getattr(
+                grid,
+                "plan_grid_size",
+                (floor_obj.map_grid.width, floor_obj.map_grid.height),
+            )
+            floor_obj.plan_grid_size = (pw, ph)
             floor_obj.reference_surface = build_aligned_reference_surface(
-                floor_obj.reference_image, grid.width, grid.height, block_sz
+                floor_obj.reference_image, pw, ph, block_sz
             )
 
         if program.simulation is None:
@@ -3311,10 +3330,13 @@ class EditorState(ProgramState):
             floor.reference_image = ref_img
         if ref_img is not None:
             bs = plan_ref.get("block_size") if isinstance(plan_ref, dict) else None
+            pw, ph = getattr(
+                floor, "plan_grid_size", (floor.map_grid.width, floor.map_grid.height)
+            )
             floor.reference_surface = build_aligned_reference_surface(
                 ref_img,
-                floor.map_grid.width,
-                floor.map_grid.height,
+                pw,
+                ph,
                 bs,
             )
 
@@ -3332,6 +3354,15 @@ class EditorState(ProgramState):
         return False
 
     def enter(self, program):
+        if (
+            program.simulation
+            and program.simulation.grid_world
+            and program.simulation.grid_world.is_compiled_for_simulation
+        ):
+            program.save_active_floor_camera()
+            program.simulation.started = False
+            program.simulation.prepared = False
+            program.simulation.grid_world.restore_editor_state()
         program.view_options.show_heatmap = False
         program.view_options.show_clusters = False
         program.view_options.show_cluster_connections = False
@@ -3563,7 +3594,7 @@ class EditorState(ProgramState):
     def _zoom(self, program, factor, mouse_pos):
         import utils.config as config
         old_size = getattr(config, 'drawing_size', 8)
-        new_size = max(4, min(24, int(round(old_size * factor))))
+        new_size = max(3, min(32, int(round(old_size * factor))))
         if new_size != old_size:
             mx, my = mouse_pos
             gx = (mx - getattr(config, 'camera_offset_x', 0)) / old_size
@@ -3738,15 +3769,21 @@ class EditorState(ProgramState):
         count = max(1, min(1000, count))
 
         world = program.simulation.grid_world
-        world.build_distance_maps()
+        for floor in world.floors.values():
+            to_clear = [
+                (x, y)
+                for x, y, val in floor.editor_grid.iter_cells()
+                if val == CellType.EVACUEE
+            ]
+            for x, y in to_clear:
+                floor.editor_grid.set(x, y, CellType.EMPTY)
+
+        program.save_active_floor_camera()
+        world.compile_for_simulation(padding=2, fallback_size=(10, 10))
 
         for f_id, floor in world.floors.items():
-            for y in range(floor.map_grid.height):
-                for x in range(floor.map_grid.width):
-                    if floor.map_grid.get(x, y) == CellType.EVACUEE:
-                        floor.map_grid.set(x, y, CellType.EMPTY)
-
             w, h = floor.map_grid.width, floor.map_grid.height
+            ox, oy = floor.crop_origin
             wall_barrier = np.zeros((h, w), dtype=np.uint8)
             wall_pts = []
             for y in range(h):
@@ -3797,14 +3834,15 @@ class EditorState(ProgramState):
             if candidates:
                 chosen = random.sample(candidates, min(count, len(candidates)))
                 for cx, cy in chosen:
-                    floor.map_grid.set(cx, cy, CellType.EVACUEE)
+                    floor.editor_grid.set(cx + ox, cy + oy, CellType.EVACUEE)
+
+        world.restore_editor_state()
+        program.update_window_for_active_floor()
 
         if self._crowd_window:
             self._crowd_window.kill()
             self._crowd_window = None
 
-        program.simulation.prepare()
-        program.plan_drone_routes()
         self._rebuild_ui(program)
 
     def exit(self, program):
@@ -3917,6 +3955,11 @@ class EditorState(ProgramState):
         elif event.ui_element == self._nav_edit:
             pass
         elif event.ui_element == self._nav_sim:
+            program.save_active_floor_camera()
+            program.simulation.grid_world.compile_for_simulation(
+                padding=2, fallback_size=(10, 10)
+            )
+            program.update_window_for_active_floor()
             program.simulation.prepare()
             program.plan_drone_routes()
             program.transition_to(SimulationPausedState())
@@ -4124,13 +4167,13 @@ class EditorState(ProgramState):
             if (
                 self.selected_tool == Tool.WALL
                 and (pygame.key.get_mods() & pygame.KMOD_SHIFT)
-                and world.map_grid.in_bounds(grid_x, grid_y)
+                and world.active_editor_grid.in_bounds(grid_x, grid_y)
             ):
                 self._line_start = (grid_x, grid_y)
                 self._line_end = (grid_x, grid_y)
                 return
 
-            if world.map_grid.in_bounds(grid_x, grid_y):
+            if world.active_editor_grid.in_bounds(grid_x, grid_y):
                 endpoint = world.stair_cluster_at(world.active_floor_id, grid_x, grid_y)
                 if endpoint is not None:
                     self._handle_stair_click(program, endpoint)
@@ -4154,10 +4197,7 @@ class EditorState(ProgramState):
             return
 
         if self._line_start is not None and event.buttons[0]:
-            world = program.simulation.grid_world
             gx, gy = pixel_to_grid(*event.pos)
-            gx = max(0, min(world.map_grid.width - 1, gx))
-            gy = max(0, min(world.map_grid.height - 1, gy))
             self._line_end = (gx, gy)
             return
 
@@ -4598,7 +4638,7 @@ class SimulationRunningState(ProgramState):
     def _zoom(self, program, factor, mouse_pos):
         import utils.config as config
         old_size = getattr(config, 'drawing_size', 8)
-        new_size = max(4, min(24, int(round(old_size * factor))))
+        new_size = max(3, min(32, int(round(old_size * factor))))
         if new_size != old_size:
             mx, my = mouse_pos
             gx = (mx - getattr(config, 'camera_offset_x', 0)) / old_size
@@ -4606,6 +4646,7 @@ class SimulationRunningState(ProgramState):
             config.drawing_size = new_size
             config.camera_offset_x = int(mx - gx * new_size)
             config.camera_offset_y = int(my - gy * new_size)
+            program.save_active_floor_camera()
             self._rebuild_ui(program)
 
     def handle_mouse_wheel(self, program, event):
@@ -5042,7 +5083,7 @@ class SimulationPausedState(ProgramState):
     def _zoom(self, program, factor, mouse_pos):
         import utils.config as config
         old_size = getattr(config, 'drawing_size', 8)
-        new_size = max(4, min(24, int(round(old_size * factor))))
+        new_size = max(3, min(32, int(round(old_size * factor))))
         if new_size != old_size:
             mx, my = mouse_pos
             gx = (mx - getattr(config, 'camera_offset_x', 0)) / old_size
@@ -5050,6 +5091,7 @@ class SimulationPausedState(ProgramState):
             config.drawing_size = new_size
             config.camera_offset_x = int(mx - gx * new_size)
             config.camera_offset_y = int(my - gy * new_size)
+            program.save_active_floor_camera()
             self._rebuild_ui(program)
 
     def handle_mouse_wheel(self, program, event):
@@ -5231,7 +5273,7 @@ class SimulationEditorState(ProgramState):
     def _zoom(self, program, factor, mouse_pos):
         import utils.config as config
         old_size = getattr(config, 'drawing_size', 8)
-        new_size = max(4, min(24, int(round(old_size * factor))))
+        new_size = max(3, min(32, int(round(old_size * factor))))
         if new_size != old_size:
             mx, my = mouse_pos
             gx = (mx - getattr(config, 'camera_offset_x', 0)) / old_size

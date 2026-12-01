@@ -33,7 +33,7 @@ TOP_BAR_HEIGHT = 88
 
 @dataclass
 class ViewOptions:
-    show_grid: bool = False
+    show_grid: bool = True
     show_plan_overlay: bool = False
     show_clusters: bool = True
     show_cluster_connections: bool = True
@@ -96,11 +96,28 @@ class ProgramContext:
         self.state.enter(self)
 
     def _center_camera(self, map_grid, screen_width, screen_height):
-        map_pixel_width = map_grid.width * config.drawing_size
-        map_pixel_height = map_grid.height * config.drawing_size
-
         canvas_width = screen_width - SIDEBAR_WIDTH
         canvas_height = screen_height - TOP_BAR_HEIGHT
+
+        if getattr(map_grid, "is_sparse", False):
+            bounds = map_grid.get_bounding_box()
+            if bounds is None:
+                config.camera_offset_x = canvas_width // 2
+                config.camera_offset_y = TOP_BAR_HEIGHT + canvas_height // 2
+            else:
+                min_x, max_x, min_y, max_y = bounds
+                center_gx = (min_x + max_x + 1) / 2.0
+                center_gy = (min_y + max_y + 1) / 2.0
+                config.camera_offset_x = int(
+                    round(canvas_width / 2.0 - center_gx * config.drawing_size)
+                )
+                config.camera_offset_y = int(
+                    round(TOP_BAR_HEIGHT + canvas_height / 2.0 - center_gy * config.drawing_size)
+                )
+            return
+
+        map_pixel_width = map_grid.width * config.drawing_size
+        map_pixel_height = map_grid.height * config.drawing_size
 
         config.camera_offset_x = (canvas_width - map_pixel_width) // 2
         config.camera_offset_y = TOP_BAR_HEIGHT + max(0, (canvas_height - map_pixel_height) // 2)
@@ -200,16 +217,24 @@ class ProgramContext:
                 if ref_img is not None:
                     floor.reference_image = ref_img
                     bs = plan_ref.get("block_size") if isinstance(plan_ref, dict) else None
+                    pw, ph = getattr(
+                        floor, "plan_grid_size", (floor.map_grid.width, floor.map_grid.height)
+                    )
                     floor.reference_surface = build_aligned_reference_surface(
                         ref_img,
-                        floor.map_grid.width,
-                        floor.map_grid.height,
+                        pw,
+                        ph,
                         bs,
                     )
                     any_ref_restored = True
         self.view_options.show_plan_overlay = any_ref_restored
 
-        map_grid = self.simulation.grid_world.map_grid
+        world = self.simulation.grid_world
+        map_grid = (
+            world.active_editor_grid
+            if not getattr(world, "is_compiled_for_simulation", True)
+            else world.map_grid
+        )
         screen_width, screen_height = self.screen.get_size()
         theme_arg = str(THEME_PATH) if THEME_PATH.exists() else None
         if self.ui_manager is None:
@@ -240,7 +265,11 @@ class ProgramContext:
         if self.simulation is None:
             return
         world = self.simulation.grid_world
-        map_grid = world.map_grid
+        target_grid = (
+            world.active_editor_grid
+            if not getattr(world, "is_compiled_for_simulation", True)
+            else world.map_grid
+        )
         current_w, current_h = self.screen.get_size()
         active_floor = world.active_floor
         if active_floor is not None and getattr(active_floor, "view_drawing_size", None) is not None:
@@ -249,7 +278,7 @@ class ProgramContext:
             config.camera_offset_y = active_floor.view_camera_offset_y
         else:
             config.drawing_size = 8
-            self._center_camera(map_grid, current_w, current_h)
+            self._center_camera(target_grid, current_w, current_h)
             self.save_active_floor_camera()
         if self.window is not None:
             self.window.screen = self.screen
@@ -262,7 +291,14 @@ class ProgramContext:
         if self.window is not None:
             self.window.screen = self.screen
         if self.simulation is not None and hasattr(self.simulation, 'grid_world') and self.simulation.grid_world is not None:
-            self._center_camera(self.simulation.grid_world.map_grid, target_size[0], target_size[1])
+            world = self.simulation.grid_world
+            target_grid = (
+                world.active_editor_grid
+                if not getattr(world, "is_compiled_for_simulation", True)
+                else world.map_grid
+            )
+            self._center_camera(target_grid, target_size[0], target_size[1])
+            self.save_active_floor_camera()
         if hasattr(self.state, 'handle_resize'):
             self.state.handle_resize(self, target_size)
         elif hasattr(self.state, '_rebuild_ui'):
