@@ -307,6 +307,8 @@ class ProgramContext:
         self.drone_routes = self.coordinator.plan_initial_routes(
             self.simulation.drones
         )
+        if not self.simulation.started:
+            self.coordinator.plan_initial_flow_routes(self.simulation)
         if self.drone_controller is not None:
             self.drone_controller.invalidate()
         if self.rl_drone_controller is not None:
@@ -320,6 +322,8 @@ class ProgramContext:
         self.drone_routes, _ = self.coordinator.on_environment_changed(
             self.simulation.drones
         )
+        if not self.simulation.started:
+            self.coordinator.plan_initial_flow_routes(self.simulation)
         if self.drone_controller is not None:
             self.drone_controller.invalidate()
         if self.rl_drone_controller is not None:

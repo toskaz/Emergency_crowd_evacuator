@@ -264,7 +264,9 @@ class Window:
                 screen.blit(view_header, (sidebar_x + 16, opt_div_y + 8))
 
         else:
-            stats_header = self.tiny_font.render("SIMULATION STATS", True, Color.TEXT_MUTED.value)
+            estimate = getattr(context.state, "initial_flow_estimate", None)
+            stats_title = "COORDINATOR FORECAST" if estimate is not None else "SIMULATION STATS"
+            stats_header = self.tiny_font.render(stats_title, True, Color.TEXT_MUTED.value)
             screen.blit(stats_header, (sidebar_x + 16, 56))
 
             if hasattr(context.simulation, "metrics"):
@@ -294,6 +296,17 @@ class Window:
                 ("Exit Flow", hud["exit_flow_str"], (240, 240, 240), None),
                 ("On Stairs", hud["on_stairs_str"], (240, 240, 240), None),
             ]
+            if estimate is not None:
+                time = "Unavailable"
+                rate = "Unavailable"
+                if estimate.people_covered:
+                    time = f"{estimate.clearance_seconds:.1f} s"
+                    rate = f"{estimate.people_per_second:.2f} people/s"
+                rows_data = [
+                    ("In Forecast", f"{estimate.people_covered} / {estimate.total_people}", (240, 240, 240), None),
+                    ("Clearance", time, (240, 240, 240), None),
+                    ("Avg. Flow", rate, (240, 240, 240), None),
+                ]
             tbl_h = hdr_h + len(rows_data) * row_h
             table_rect = pygame.Rect(tbl_x, tbl_y, tbl_w, tbl_h)
 
@@ -342,6 +355,11 @@ class Window:
                 else:
                     v_rect = v_surf.get_rect(right=tbl_x + tbl_w - 8, centery=ry + row_h // 2)
                     screen.blit(v_surf, v_rect)
+
+            if estimate is not None:
+                note = "Based on planned drone routes and groups"
+                note_surf = self.tiny_font.render(note, True, Color.TEXT_MUTED.value)
+                screen.blit(note_surf, (tbl_x + 8, tbl_y + tbl_h + 8))
 
             if context.state.name in ("simulation_paused", "simulation_running"):
                 tools_div_y = 242

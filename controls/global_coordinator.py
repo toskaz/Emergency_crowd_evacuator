@@ -1,10 +1,11 @@
-from collections import deque
+from collections import Counter, deque
 from dataclasses import dataclass, field
 import logging
 import math
 
 import networkx as nx
 
+from controls.flow_forecast import FlowForecast, InitialFlowEstimate
 from controls.line_of_sight import can_see
 from graph_approach.navigation_graphx import NavigationGraphx
 from grids.cluster import ClusterType
@@ -249,6 +250,53 @@ class GlobalCoordinator:
 
         return self.drone_routes
 
+    def _initial_flow_forecast(self, simulation):
+        forecast = FlowForecast(self.world)
+        routes = {}
+        if forecast.door_flow is None:
+            return forecast, routes
+
+        # Live followers are discovered after Start. Use the map's assignments at tick zero.
+        forecast.group_sizes = Counter(person.assigned_drone_id for person in simulation.evacuees)
+        exits = set(self.get_exit_nodes())
+        for drone in simulation.drones:
+            route = self.drone_routes.get(drone)
+            start = self.get_drone_cluster(drone)
+            if not forecast.group_size(drone) or not route or start is None:
+                continue
+            if route[-1] in exits and self._is_remaining_route_passable(start, route):
+                routes[drone] = forecast.remaining_route(drone, route, {drone: start})
+
+        forecast.reserve_routes(simulation.drones, routes)
+        return forecast, routes
+
+    def plan_initial_flow_routes(self, simulation):
+        if not config.door_reroute_enabled or self.world.door_flow is None:
+            return
+
+        forecast, routes = self._initial_flow_forecast(simulation)
+        for drone in forecast.route_order(routes, routes):
+            current = routes[drone]
+            start = current[0]
+            if forecast.door_flow.doorway_of_node(start) is not None:
+                continue
+            candidates = self.flow_routes(drone, start, forecast=forecast)
+            route, _, _ = forecast.faster_route(drone, current, candidates)
+            if route is not None:
+                routes[drone] = self.drone_routes[drone] = route
+                forecast.reserve_routes(simulation.drones, routes)
+
+    def forecast_initial_flow(self, simulation):
+        forecast, routes = self._initial_flow_forecast(simulation)
+        finish_ticks = max(
+            (forecast.finish_time(drone, route) for drone, route in routes.items()), default=0.0
+        )
+        return InitialFlowEstimate(
+            finish_ticks * simulation.get_step_duration_s(),
+            sum(forecast.group_size(drone) for drone in routes),
+            len(simulation.evacuees),
+        )
+
     def on_environment_changed(self, drones):
         replanned_drones = []
         self.update_graph_passability()
@@ -400,9 +448,13 @@ class GlobalCoordinator:
             return
         forecast.apply_edge_weights(self.world.navigation_graph.G, drone, start_node)
 
-    def flow_routes(self, drone, start_node):
-        self.update_flow_weights(drone, start_node)
+    def flow_routes(self, drone, start_node, *, forecast=None):
         graph = self.world.navigation_graph.G
+        if forecast is None:
+            self.update_flow_weights(drone, start_node)
+        else:
+            graph = graph.copy()
+            forecast.apply_edge_weights(graph, drone, start_node)
         routes = []
         if start_node not in graph:
             return routes

@@ -4754,9 +4754,18 @@ class SimulationPausedState(ProgramState):
         self._routing_dropdown = None
         self.drone_policy_dropdown = None
         self._speed_buttons = {}
+        self.initial_flow_estimate = None
 
     def enter(self, program):
+        self._refresh_initial_flow_estimate(program)
         self._rebuild_ui(program)
+
+    def _refresh_initial_flow_estimate(self, program):
+        simulation = program.simulation
+        self.initial_flow_estimate = (
+            program.coordinator.forecast_initial_flow(simulation)
+            if program.coordinator and simulation and simulation.prepared and not simulation.started else None
+        )
 
     def handle_resize(self, program, *args):
         self._rebuild_ui(program)
@@ -4995,7 +5004,7 @@ class SimulationPausedState(ProgramState):
                 if program.rl_evacuee_controller is not None:
                     program.rl_evacuee_controller.reset()
                 program.plan_drone_routes()
-            self._rebuild_ui(program)
+            self.enter(program)
         elif event.ui_element == getattr(self, "_btn_zoom_in", None):
             canvas_w = max(100, program.screen.get_width() - SIDEBAR_WIDTH)
             self._zoom(program, 1.25, (canvas_w // 2, program.screen.get_height() // 2))
@@ -5005,6 +5014,7 @@ class SimulationPausedState(ProgramState):
         elif event.type == pygame_gui.UI_DROP_DOWN_MENU_CHANGED and event.ui_element == self._routing_dropdown:
             selected = event.text
             program.set_routing_algorithm(selected)
+            self._refresh_initial_flow_estimate(program)
         elif (event.type == pygame_gui.UI_DROP_DOWN_MENU_CHANGED
               and self.drone_policy_dropdown is not None
               and event.ui_element == self.drone_policy_dropdown):
@@ -5043,7 +5053,7 @@ class SimulationPausedState(ProgramState):
                 if program.rl_evacuee_controller is not None:
                     program.rl_evacuee_controller.reset()
                 program.plan_drone_routes()
-            self._rebuild_ui(program)
+            self.enter(program)
         elif key == pygame.K_s and pygame.key.get_mods() & (pygame.KMOD_CTRL | pygame.KMOD_META):
             _save_project(program)
         import utils.config as config

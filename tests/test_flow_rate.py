@@ -13,8 +13,10 @@ from flow_maps import (
 )
 
 import compare_flow_rate
-from controls.flow_forecast import door_timeline
+from controls.flow_forecast import FlowForecast, door_timeline
+from controls.global_coordinator import GlobalCoordinator
 from grids.door_flow import DoorFlow, Doorway
+from map.cell import CellType
 from utils import config
 
 
@@ -144,6 +146,83 @@ class TimelineTest(unittest.TestCase):
     def test_group_of_twenty_through_two_cell_door(self):
         timeline = door_timeline([("A", 0, 20)], 2.0)
         self.assertEqual(timeline[0][3], 10)
+
+
+class InitialFlowEstimateTest(ConfigTestCase):
+    def test_starting_crowd_changes_planned_exit_before_first_tick(self):
+        config.door_flow_enabled = True
+        config.door_reroute_enabled = True
+        config.exit_flow_per_cell = 0.4
+        config.reroute_min_gain = 3
+        simulation = compare_flow_rate.two_exit_simulation(random.Random(1000))
+        coordinator = GlobalCoordinator(simulation.grid_world)
+        starting_crowd = simulation.evacuees[:]
+        simulation.evacuees.clear()
+        routes = coordinator.plan_initial_routes(simulation.drones)
+        empty_routes = routes.copy()
+        coordinator.plan_initial_flow_routes(simulation)
+        self.assertEqual(routes, empty_routes)
+
+        simulation.evacuees[:] = starting_crowd
+        before = coordinator.forecast_initial_flow(simulation)
+        coordinator.plan_initial_flow_routes(simulation)
+        after = coordinator.forecast_initial_flow(simulation)
+
+        self.assertTrue(any(routes[drone][-1] != route[-1] for drone, route in empty_routes.items()))
+        self.assertLess(after.clearance_seconds, before.clearance_seconds)
+        self.assertFalse(simulation.started)
+        self.assertEqual(simulation.step_count, 0)
+        self.assertIsNone(simulation.grid_world.flow_forecast)
+
+    def test_preview_matches_live_forecast_for_same_groups_and_routes(self):
+        config.door_flow_enabled = True
+        config.exit_flow_per_cell = 0.4
+        simulation = compare_flow_rate.two_exit_simulation(random.Random(1000))
+        world = simulation.grid_world
+        coordinator = GlobalCoordinator(world)
+        routes = coordinator.plan_initial_routes(simulation.drones)
+        self.assertEqual(len({route[-1] for route in routes.values()}), 1)
+
+        estimate = coordinator.forecast_initial_flow(simulation)
+
+        self.assertEqual(estimate.people_covered, 35)
+        self.assertEqual(estimate.total_people, 35)
+        self.assertFalse(simulation.started)
+        self.assertEqual(simulation.step_count, 0)
+        self.assertEqual(world.door_flow.tick, 0)
+        self.assertIsNone(world.flow_forecast)
+        self.assertEqual(simulation.drone_followers, {})
+
+        by_id = {drone.drone_id: drone for drone in simulation.drones}
+        simulation.drone_followers = {
+            person: by_id[person.assigned_drone_id] for person in simulation.evacuees
+        }
+        live = FlowForecast(world)
+        live.rebuild(simulation, routes)
+        finish = max(live.finish_time(drone, route) for drone, route in routes.items())
+        self.assertGreater(finish, max(live.pass_ticks(
+            world.door_flow.doorway_of_node(route[-1]), live.group_size(drone)
+        ) for drone, route in routes.items()))
+        self.assertAlmostEqual(estimate.clearance_seconds, finish * simulation.get_step_duration_s())
+        self.assertAlmostEqual(estimate.people_per_second, 35 / estimate.clearance_seconds)
+
+    def test_preview_counts_only_groups_with_planned_routes(self):
+        config.door_flow_enabled = True
+        simulation = simulation_from_rows(["##########", "#..#.....E", "##########"])
+        floor = simulation.grid_world.active_floor
+        floor.map_grid.set(1, 1, CellType.EVACUEE)
+        floor.map_grid.set(5, 1, CellType.DRONE)
+        floor.map_grid.set(6, 1, CellType.EVACUEE)
+        simulation.prepare()
+        coordinator = GlobalCoordinator(simulation.grid_world)
+        routes = coordinator.plan_initial_routes(simulation.drones)
+
+        estimate = coordinator.forecast_initial_flow(simulation)
+        self.assertEqual((estimate.people_covered, estimate.total_people), (1, 2))
+
+        routes.clear()
+        estimate = coordinator.forecast_initial_flow(simulation)
+        self.assertEqual((estimate.people_covered, estimate.total_people), (0, 2))
 
 
 class RerouteTest(ConfigTestCase):
