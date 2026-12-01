@@ -41,6 +41,7 @@ class GuideSighting:
     guide: Drone | Evacuee
     position: tuple[int, int, int]
     tick: int = 0
+    guidance_tick: int | None = None
 
 
 class QLearningFollowController:
@@ -57,6 +58,7 @@ class QLearningFollowController:
         self.exit_cells = {}
         self.failed_moves = {}
         self._group_follow_streaks = {}
+        self._exit_navigators = set()
 
     def reset(self):
         self.last_seen.clear()
@@ -65,6 +67,7 @@ class QLearningFollowController:
         self.exit_cells.clear()
         self.failed_moves.clear()
         self._group_follow_streaks.clear()
+        self._exit_navigators.clear()
 
     def save(self, path):
         Path(path).parent.mkdir(parents=True, exist_ok=True)
@@ -113,70 +116,98 @@ class QLearningFollowController:
         people = simulation.evacuees
         order = {agent: index for index, agent in enumerate([*simulation.drones, *people])}
         drones = [drone for drone in simulation.drones if not drone.in_stair_transit]
+        drones_by_id = {drone.drone_id: drone for drone in drones if drone.drone_id is not None}
         drone_set = set(simulation.drones)
-        links = {}
+        guidance = {drone: (drone, tick) for drone in simulation.drones}
         visible_leaders = {}
         guides = set()
         actions = {}
         routes = {}
+        in_transit = []
+        exit_navigators = set()
         coordinator.observe_evacuees(simulation)
-
-        def would_create_cycle(person, guide):
-            # A searching guide may still point to a person waiting to attach.
-            while guide in links and guide is not person:
-                guide = links[guide]
-            return guide is person
 
         def visible_guide(person, candidates):
             sighting = self.last_seen.get(person)
-            guide = nearest_visible(world, person, candidates, key=lambda guide: (
-                would_create_cycle(person, guide),
+            return nearest_visible(world, person, candidates, key=lambda guide: (
                 sighting is None or sighting.guide is not guide,
                 manhattan(person, guide), order[guide],
             ))
-            return None if guide is None or would_create_cycle(person, guide) else guide
 
         def follow_guide(person, guide):
+            guidance[person] = guidance[guide]
+            _, guidance_tick = guidance[person]
             self.last_seen[person] = GuideSighting(
-                guide, (guide.floor_id, guide.grid_x, guide.grid_y), tick
+                guide, (guide.floor_id, guide.grid_x, guide.grid_y), tick, guidance_tick
             )
             person.has_been_guided = True
-            links[person] = guide
             visible_leaders[person] = guide
             actions[person] = self._follow_visible(world, person, guide)
             guides.add(person)
 
-        def search_for_guide(person):
+        def remembered_guidance(person):
             sighting = self.last_seen.get(person)
-            if sighting is not None and tick - sighting.tick <= GUIDE_SEARCH_TICKS:
-                action = self._search_last_seen(world, person)
-                if action is not None:
-                    if not would_create_cycle(person, sighting.guide):
-                        links[person] = sighting.guide
-                    actions[person] = action
-                    guides.add(person)
-                    return True
-            return False
+            if sighting is None or sighting.guide not in guidance:
+                return None
+            root, guide_tick = guidance[sighting.guide]
+            # Seeing a searching guide updates their position without renewing the search.
+            sighting_tick = sighting.guidance_tick if sighting.guidance_tick is not None else sighting.tick
+            return root, min(guide_tick, sighting_tick)
+
+        def search_for_guide(person):
+            remembered = remembered_guidance(person)
+            if remembered is None or tick - remembered[1] > GUIDE_SEARCH_TICKS:
+                return False
+            action = self._search_last_seen(world, person)
+            if action is None:
+                return False
+            actions[person] = action
+            guidance[person] = remembered
+            guides.add(person)
+            return True
+
+        def can_guide_to_exit(person, route):
+            return bool(route) and (person.smart or coordinator.has_seen_route_exit(person))
+
+        def navigate_to_exit(person, route):
+            self.last_seen.pop(person, None)
+            routes[person] = route
+            if can_guide_to_exit(person, route):
+                guidance[person] = (person, tick)
+                guides.add(person)
+                exit_navigators.add(person)
 
         for person in people:
-            if person.in_stair_transit or simulation.touching_exit(person):
+            if person.in_stair_transit:
                 actions[person] = Action.STAY
-                sighting = self.last_seen.get(person)
-                if (
-                    sighting is not None
-                    and (person.in_stair_transit or tick - sighting.tick <= GUIDE_SEARCH_TICKS)
-                    and not would_create_cycle(person, sighting.guide)
+                if person in self._exit_navigators and can_guide_to_exit(
+                    person, coordinator.evacuee_route(person)
                 ):
-                    links[person] = sighting.guide
+                    guidance[person] = (person, tick)
+                    exit_navigators.add(person)
+                else:
+                    in_transit.append(person)
+                continue
+            if simulation.touching_exit(person):
+                actions[person] = Action.STAY
+                continue
+            assigned = drones_by_id.get(person.assigned_drone_id)
+            if assigned is not None and visible_guide(person, (assigned,)) is not None:
+                follow_guide(person, assigned)
+                continue
+            route = coordinator.evacuee_route(person, visible_only=True)
+            if not route and (person in self._exit_navigators or coordinator.has_seen_route_exit(person)):
+                route = coordinator.evacuee_route(person)
+            if can_guide_to_exit(person, route):
+                navigate_to_exit(person, route)
                 continue
             guide = visible_guide(person, drones)
             if guide is not None:
                 follow_guide(person, guide)
-            elif person.smart and not search_for_guide(person):
-                self.last_seen.pop(person, None)
-                routes[person] = coordinator.evacuee_route(person)
-                if routes[person]:
-                    guides.add(person)
+            elif person.smart and person not in self.last_seen:
+                route = coordinator.evacuee_route(person)
+                if route:
+                    navigate_to_exit(person, route)
 
         def attach_visible_followers(waiting):
             while waiting:
@@ -192,24 +223,36 @@ class QLearningFollowController:
                 waiting = unattached
             return waiting
 
-        waiting = [person for person in people if person not in actions and person not in routes]
-        waiting = attach_visible_followers(waiting)
-        # A searching evacuee can still lead people who can see them.
-        waiting = [person for person in waiting if not search_for_guide(person)]
-        for person in attach_visible_followers(waiting):
-            self.last_seen.pop(person, None)
-            routes[person] = coordinator.evacuee_route(person)
+        def resolve_guidance(waiting):
+            while True:
+                waiting = attach_visible_followers(waiting)
+                guide_count = len(guidance)
+                for person in in_transit:
+                    if person not in guidance:
+                        remembered = remembered_guidance(person)
+                        if remembered is not None:
+                            guidance[person] = remembered
+                waiting = [person for person in waiting if not search_for_guide(person)]
+                if len(guidance) == guide_count:
+                    return waiting
 
-        drone_followers = {}
-        for person in links:
-            guide = person
-            seen = set()
-            while guide in links and guide not in seen:
-                seen.add(guide)
-                guide = links[guide]
-            if guide in drone_set:
-                drone_followers[person] = guide
-        simulation.drone_followers = drone_followers
+        # Grow chains from active drones and evacuees who know their exit. A person only
+        # becomes eligible after their own guide is resolved, so cycles cannot form.
+        waiting = [person for person in people if person not in actions and person not in routes]
+        waiting = resolve_guidance(waiting)
+        for person in waiting:
+            if person.smart:
+                route = coordinator.evacuee_route(person)
+                if route:
+                    navigate_to_exit(person, route)
+        for person in resolve_guidance([person for person in waiting if person not in routes]):
+            navigate_to_exit(person, coordinator.evacuee_route(person))
+
+        self._exit_navigators = exit_navigators
+        simulation.drone_followers = {
+            person: root for person, (root, _) in guidance.items()
+            if person not in drone_set and root in drone_set
+        }
         agents = [person for person in people if person in routes]
         if agents:
             actions.update(zip(agents, route_actions(routes, agents)))

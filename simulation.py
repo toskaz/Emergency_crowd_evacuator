@@ -93,7 +93,7 @@ class Simulation:
     def remove_evacuated(self):
         evacuated = [evacuee for evacuee in self.evacuees if self.touching_exit(evacuee)]
         if self.grid_world.door_flow is not None:
-            evacuated = self.grid_world.door_flow.exit_departures(evacuated)
+            self.grid_world.door_flow.record_exit_departures(evacuated)
 
         for evacuee in evacuated:
             self.grid_world.remove_evacuee(evacuee)

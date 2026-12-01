@@ -1,4 +1,3 @@
-import math
 from collections import Counter, defaultdict
 from copy import copy
 
@@ -6,18 +5,15 @@ from grids.cluster import ClusterType
 from utils import config
 
 
-DOOR_CELL_RATE = 1.0
-
-
 class Doorway:
-    def __init__(self, floor_id, doorway_id, kind, cluster_ids, cells, width, rate_per_cell):
+    def __init__(self, floor_id, doorway_id, kind, cluster_ids, cells, width):
         self.floor_id = floor_id
         self.doorway_id = doorway_id
         self.kind = kind
         self.cluster_ids = set(cluster_ids)
         self.cells = set(cells)
         self.width = width
-        self.capacity = width * rate_per_cell
+        self.capacity = float(width)
         self.measured_capacity = self.capacity
         self.approach_cluster_ids = set()
         self.queue = 0
@@ -37,17 +33,11 @@ class Doorway:
     def nodes(self):
         return {(self.floor_id, cluster_id) for cluster_id in self.cluster_ids}
 
-    def allowed(self, tick):
-        return (
-            math.floor(self.capacity * (tick + 1) + 1e-9)
-            - math.floor(self.capacity * tick + 1e-9)
-        )
-
     def effective_capacity(self):
         return max(self.measured_capacity, 1e-6)
 
 
-def build_doorways(floor_id, cluster_grid, rate_per_cell):
+def build_doorways(floor_id, cluster_grid):
     grouped = defaultdict(list)
     for cluster_id, cluster in enumerate(cluster_grid.clusters):
         if cluster.doorway_id is None or cluster.type not in (ClusterType.DOOR, ClusterType.EXIT):
@@ -60,9 +50,8 @@ def build_doorways(floor_id, cluster_grid, rate_per_cell):
         kind = "exit" if clusters[0].type is ClusterType.EXIT else "door"
         cells = [cell for cluster in clusters for cell in cluster.cells]
         width = min(cluster.width or 1 for cluster in clusters)
-        rate = rate_per_cell if kind == "exit" else DOOR_CELL_RATE
         doorways.append(
-            Doorway(floor_id, doorway_id, kind, cluster_ids, cells, width, rate)
+            Doorway(floor_id, doorway_id, kind, cluster_ids, cells, width)
         )
 
     by_cluster = {
@@ -79,17 +68,13 @@ def build_doorways(floor_id, cluster_grid, rate_per_cell):
 
 
 class DoorFlow:
-    def __init__(self, world, rate_per_cell=None):
+    def __init__(self, world):
         self.world = world
-        self.rate_per_cell = config.exit_flow_per_cell if rate_per_cell is None else rate_per_cell
-        self.tick = 0
-        self.waiting = {}
         self.moved = set()
         self.newly_congested = []
         self.drone_followers = {}
         self.newly_congested_for_drones = []
         self.doorways = []
-        self.exit_budgets = None
         self._topology = None
         self.build()
 
@@ -99,7 +84,7 @@ class DoorFlow:
         self.by_node = {}
         self.approach_of = defaultdict(list)
         for floor_id, floor in self.world.floors.items():
-            for doorway in build_doorways(floor_id, floor.cluster_grid, self.rate_per_cell):
+            for doorway in build_doorways(floor_id, floor.cluster_grid):
                 self.doorways.append(doorway)
                 for x, y in doorway.cells:
                     self.by_cell[(floor_id, x, y)] = doorway
@@ -171,28 +156,12 @@ class DoorFlow:
         if entity in self.drone_followers:
             self.forecast_doorway(doorway).passed_this_tick += 1
 
-    def exit_departures(self, candidates):
+    def record_exit_departures(self, evacuees):
         self.sync()
-        if self.exit_budgets is None:
-            self.exit_budgets = {
-                doorway.key: doorway.allowed(self.tick) for doorway in self.doorways
-            }
-        budgets = self.exit_budgets
-        ordered = sorted(candidates, key=lambda entity: (not entity.smart, -self.waiting.get(entity, 0)))
-        leaving = []
-        for entity in ordered:
+        for entity in evacuees:
             doorway = self.doorway_at(entity.floor_id, entity.grid_x, entity.grid_y)
-            if doorway is None:
-                leaving.append(entity)
-                continue
-            if budgets[doorway.key] > 0:
-                budgets[doorway.key] -= 1
+            if doorway is not None:
                 self._record_passage(doorway, entity)
-                self.waiting.pop(entity, None)
-                leaving.append(entity)
-            else:
-                self.waiting[entity] = self.waiting.get(entity, 0) + 1
-        return leaving
 
     def end_tick(self, evacuees):
         queues = defaultdict(int)
@@ -224,27 +193,18 @@ class DoorFlow:
             if self._update_queue(doorway, queues[doorway.key]):
                 self.newly_congested.append(doorway)
             forecast = self.forecast_doorway(doorway)
-            # The exit meter already defines its service rate, even before anyone reaches it.
-            if self._update_queue(
-                forecast, sum(drone_queues[doorway.key].values()), measure_capacity=doorway.kind != "exit"
-            ):
+            if self._update_queue(forecast, sum(drone_queues[doorway.key].values())):
                 self.newly_congested_for_drones.append(forecast)
 
-        active = set(evacuees)
-        for entity in list(self.waiting):
-            if entity not in active:
-                del self.waiting[entity]
-        self.moved = set()
-        self.exit_budgets = None
-        self.tick += 1
+        self.moved.clear()
 
     @staticmethod
-    def _update_queue(doorway, queue, *, measure_capacity=True):
+    def _update_queue(doorway, queue):
         doorway.queue = queue
         doorway.max_queue = max(doorway.max_queue, queue)
         doorway.total_wait += queue
         doorway.passed += doorway.passed_this_tick
-        if queue > 0 and measure_capacity:
+        if queue > 0:
             observed = min(doorway.passed_this_tick, doorway.capacity)
             doorway.measured_capacity += config.door_flow_smoothing * (
                 observed - doorway.measured_capacity

@@ -29,9 +29,9 @@ TWO_EXITS = (
 )
 
 MODES = (
-    ("no flow limit", False, False),
-    ("exit limit", True, False),
-    ("exit limit + reroute", True, True),
+    ("no flow tracking", False, False),
+    ("flow tracking", True, False),
+    ("flow tracking + reroute", True, True),
 )
 
 
@@ -115,7 +115,7 @@ def summarize(name, results):
     mean_wait = sum(result[3] for result in results) / len(results)
     reroutes = sum(result[4] for result in results) / len(results)
     print(
-        f"{name:22s} evacuated {evacuated:5.1f}%  mean exit {mean_exit:6.1f}  "
+        f"{name:23s} evacuated {evacuated:5.1f}%  mean exit {mean_exit:6.1f}  "
         f"everyone out {everyone_out:6.1f} ({len(finished)}/{len(results)})  "
         f"max queue {max_queue:3d}  queue ticks {mean_wait:7.1f}  reroutes {reroutes:4.1f}"
     )

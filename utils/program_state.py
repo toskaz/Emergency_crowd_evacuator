@@ -215,9 +215,7 @@ class ProgramState:
         if door_flow is not None:
             congested = sum(1 for doorway in door_flow.doorways if doorway.congested)
             queued = sum(doorway.queue for doorway in door_flow.doorways)
-            lines.append(
-                f"Exit flow: {door_flow.rate_per_cell:g}/cell/tick, queued {queued}, congested {congested}"
-            )
+            lines.append(f"Doorways: queued {queued}, congested {congested}")
         if world and context.link_stairs_mode:
             if world.pending_stair_endpoint is not None:
                 pending_floor = world.pending_stair_endpoint[0] + 1

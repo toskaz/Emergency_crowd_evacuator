@@ -5,7 +5,7 @@ import networkx as nx
 from controls.action import Action
 from controls.drone_astar import AStarDroneController
 from controls.drone_dqn import DQNDroneController
-from controls.evacuee_rl import QLearningFollowController
+from controls.evacuee_rl import GUIDE_SEARCH_TICKS, QLearningFollowController
 from controls.flow_forecast import FlowForecast
 from controls.global_coordinator import GlobalCoordinator
 from editor.editor import place
@@ -16,7 +16,7 @@ from simulation import Simulation
 from utils import config
 
 
-def corridor(width, people, *, smart_people=(), drone=None, exits=None):
+def corridor(width, people, *, smart_people=(), drone=None, drones=(), exits=None):
     grid = Map_Grid(width, 3, CellType.WALL)
     for x in range(width):
         grid.set(x, 1, CellType.EMPTY)
@@ -28,6 +28,8 @@ def corridor(width, people, *, smart_people=(), drone=None, exits=None):
         grid.set(x, 1, CellType.SMART_EVACUEE)
     if drone is not None:
         grid.set(drone, 1, CellType.DRONE)
+    for x in drones:
+        grid.set(x, 1, CellType.DRONE)
     simulation = Simulation(evacuee_seed=0)
     simulation.grid_world.add_floor_from_map(grid)
     simulation.prepare()
@@ -84,15 +86,6 @@ class EvacueeNavigationTest(unittest.TestCase):
         self.assertEqual(reopened.grid_world.map_grid.get(3, 1), CellType.EMPTY)
         self.assertEqual(reopened.grid_world.map_grid.get(4, 1), CellType.EMPTY)
 
-    def test_smart_evacuee_has_priority_when_exit_slots_are_limited(self):
-        simulation = corridor(12, [4], smart_people=[6], exits=[10, 11])
-        first, smart = simulation.evacuees
-        flow = simulation.grid_world.door_flow
-        first.grid_x, smart.grid_x = 10, 11
-        flow.tick = 1  # The two-cell exit grants one slot on this tick.
-        flow.waiting[first] = 3
-        self.assertEqual(flow.exit_departures([first, smart]), [smart])
-
     def test_visible_exit_overrides_random_exit_in_both_controller_modes(self):
         for controller in (AStarDroneController(), DQNDroneController(training=False)):
             with self.subTest(controller=type(controller).__name__):
@@ -123,6 +116,89 @@ class EvacueeNavigationTest(unittest.TestCase):
                                  coordinator.get_exit_nodes()[0])
                 self.assertEqual(simulation.evacuated_count, 1)
                 self.assertEqual(person.grid_x, 0)
+
+    def test_assigned_visible_drone_then_visible_exit_take_precedence(self):
+        simulation = corridor(50, [9], drones=(11, 17, 30))
+        person = simulation.evacuees[0]
+        _, assigned, out_of_sight = simulation.drones
+        coordinator = GlobalCoordinator(simulation.grid_world)
+        follower = QLearningFollowController()
+        follower.q_table[..., int(Action.RIGHT)] = 1
+        controller = AStarDroneController()
+
+        def actions():
+            return follower.get_actions(
+                simulation, coordinator=coordinator,
+                route_actions=lambda routes, agents: controller.get_actions(
+                    simulation, routes, agents=agents, assigned_only=True
+                ),
+            )
+
+        person.assigned_drone_id = assigned.drone_id
+        self.assertEqual(actions(), [Action.RIGHT])
+        self.assertEqual(simulation.drone_followers, {person: assigned})
+
+        person.assigned_drone_id = out_of_sight.drone_id
+        self.assertEqual(actions(), [Action.LEFT])
+        self.assertEqual(simulation.drone_followers, {})
+
+    def test_ordinary_evacuee_can_guide_others_after_drone_reaches_exit(self):
+        simulation = corridor(45, [25, 34], drone=43)
+        tail, guide = simulation.evacuees
+        drone = simulation.drones[0]
+        coordinator = GlobalCoordinator(simulation.grid_world)
+        follower = QLearningFollowController()
+        controller = AStarDroneController()
+
+        def actions():
+            return follower.get_actions(
+                simulation, coordinator=coordinator,
+                route_actions=lambda routes, agents: controller.get_actions(
+                    simulation, routes, agents=agents, assigned_only=True
+                ),
+            )
+
+        self.assertEqual(actions(), [Action.RIGHT, Action.RIGHT])
+        self.assertEqual(simulation.drone_followers, {tail: drone, guide: drone})
+        simulation.step([Action.STAY] * 2, [Action.RIGHT])
+        self.assertEqual(simulation.drones, [])
+
+        self.assertEqual(actions(), [Action.RIGHT, Action.RIGHT])
+        self.assertIs(follower.last_seen[tail].guide, guide)
+        self.assertTrue(coordinator.evacuee_routes[guide].exit_committed)
+        self.assertFalse(coordinator.evacuee_routes[tail].exit_committed)
+        self.assertEqual(simulation.drone_followers, {})
+        for _ in range(40):
+            if not simulation.evacuees:
+                break
+            simulation.step(actions())
+        self.assertEqual(simulation.evacuated_count, 2)
+
+    def test_ordinary_evacuee_loses_guide_role_when_rerouted_to_an_unseen_exit(self):
+        simulation = corridor(50, [27, 35])
+        tail, guide = simulation.evacuees
+        world = simulation.grid_world
+        coordinator = GlobalCoordinator(world)
+        follower = QLearningFollowController()
+        controller = AStarDroneController()
+
+        def actions():
+            return follower.get_actions(
+                simulation, coordinator=coordinator,
+                route_actions=lambda routes, agents: controller.get_actions(
+                    simulation, routes, agents=agents, assigned_only=True
+                ),
+            )
+
+        actions()
+        self.assertIs(follower.last_seen[tail].guide, guide)
+        self.assertTrue(coordinator.has_seen_route_exit(guide))
+
+        self.assertTrue(world.set_temporary_wall(0, 41, 1, True))
+        self.assertEqual(actions()[1], Action.LEFT)
+        self.assertEqual(coordinator.evacuee_routes[guide].exit_node, coordinator.get_exit_nodes()[0])
+        self.assertFalse(coordinator.has_seen_route_exit(guide))
+        self.assertNotIn(tail, follower.last_seen)
 
     def test_uneducated_replans_with_only_discovered_blockages(self):
         simulation = corridor(60, [28])
@@ -254,6 +330,89 @@ class EvacueeNavigationTest(unittest.TestCase):
         forecast.observe(simulation)
         self.assertEqual(simulation.drone_followers, {smart: drone, uneducated: drone})
         self.assertEqual(forecast.group_size(drone), 2)
+
+    def test_evacuee_can_follow_a_guide_searching_around_a_corner(self):
+        grid = Map_Grid(14, 8, CellType.WALL)
+        for x in range(13):
+            grid.set(x, 1, CellType.EMPTY)
+        for y in range(2, 7):
+            grid.set(12, y, CellType.EMPTY)
+        grid.set(12, 6, CellType.EXIT)
+        grid.set(1, 1, CellType.EVACUEE)
+        grid.set(2, 1, CellType.EVACUEE)
+        grid.set(12, 1, CellType.DRONE)
+        simulation = Simulation(evacuee_seed=0)
+        simulation.grid_world.add_floor_from_map(grid)
+        simulation.prepare()
+        tail, guide = simulation.evacuees
+        drone = simulation.drones[0]
+        coordinator = GlobalCoordinator(simulation.grid_world)
+        follower = QLearningFollowController()
+        controller = AStarDroneController()
+
+        def actions():
+            return follower.get_actions(
+                simulation, coordinator=coordinator,
+                route_actions=lambda routes, agents: controller.get_actions(
+                    simulation, routes, agents=agents, assigned_only=True
+                ),
+            )
+
+        actions()
+        self.assertIs(follower.last_seen[tail].guide, guide)
+        simulation.step([Action.STAY, Action.STAY], [Action.DOWN])
+
+        self.assertEqual(actions(), [Action.STAY, Action.RIGHT])
+        self.assertEqual(follower.last_seen[guide].tick, 0)
+        self.assertIs(follower.last_seen[tail].guide, guide)
+        self.assertEqual(follower.last_seen[tail].tick, 1)
+        self.assertEqual(follower.last_seen[tail].guidance_tick, 0)
+        self.assertEqual(simulation.drone_followers, {tail: drone, guide: drone})
+
+    def test_followers_drop_the_drone_when_their_guide_chain_ends(self):
+        for reason in ("drone leaves", "search reaches last sighting", "search expires"):
+            with self.subTest(reason=reason):
+                simulation = corridor(60, [14, 19], drone=29, exits=[59])
+                tail, guide = simulation.evacuees
+                drone = simulation.drones[0]
+                world = simulation.grid_world
+                coordinator = GlobalCoordinator(world)
+                follower = QLearningFollowController()
+                controller = AStarDroneController()
+
+                def actions():
+                    return follower.get_actions(
+                        simulation, coordinator=coordinator,
+                        route_actions=lambda routes, agents: controller.get_actions(
+                            simulation, routes, agents=agents, assigned_only=True
+                        ),
+                    )
+
+                actions()
+                simulation.step([Action.STAY] * 2, [Action.RIGHT])
+                self.assertEqual(actions(), [Action.RIGHT, Action.RIGHT])
+                self.assertEqual(simulation.drone_followers, {tail: drone, guide: drone})
+
+                if reason == "drone leaves":
+                    world.remove_drone(drone)
+                    simulation.drones.clear()
+                    simulation.step([Action.STAY] * 2)
+                elif reason == "search reaches last sighting":
+                    for _ in range(8):
+                        simulation.step([Action.RIGHT] * 2, [Action.RIGHT])
+                        actions()
+                    simulation.step([Action.RIGHT] * 2, [Action.RIGHT])
+                    self.assertEqual((tail.grid_x, guide.grid_x), (23, 28))
+                else:
+                    for _ in range(GUIDE_SEARCH_TICKS - 1):
+                        simulation.step([Action.STAY] * 2, [Action.STAY])
+                        actions()
+                    self.assertEqual(follower.last_seen[tail].tick, GUIDE_SEARCH_TICKS)
+                    simulation.step([Action.STAY] * 2, [Action.STAY])
+
+                self.assertEqual(actions(), [Action.RIGHT, Action.RIGHT])
+                self.assertEqual(simulation.drone_followers, {})
+                self.assertEqual(follower.last_seen, {})
 
     def test_forecast_doorway_counts_only_drone_followers(self):
         simulation = corridor(12, [8], smart_people=[9], drone=6, exits=[10])

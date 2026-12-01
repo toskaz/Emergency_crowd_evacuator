@@ -1,4 +1,3 @@
-import math
 import random
 import unittest
 
@@ -17,14 +16,13 @@ import compare_flow_rate
 from controls.flow_forecast import FlowForecast, door_timeline
 from controls.action import Action
 from controls.global_coordinator import GlobalCoordinator
-from grids.door_flow import DoorFlow, Doorway
+from grids.door_flow import DoorFlow
 from map.cell import CellType
 from utils import config
 
 
 SETTINGS = (
     "door_flow_enabled",
-    "exit_flow_per_cell",
     "door_reroute_enabled",
     "reroute_min_gain",
     "min_ticks_between_reroutes",
@@ -63,58 +61,39 @@ class DoorwayWidthTest(unittest.TestCase):
         self.assertEqual([doorway.width for doorway in exits], [3])
 
 
-class BudgetTest(unittest.TestCase):
-    def make(self, capacity):
-        return Doorway(0, 0, "door", [0], [(0, 0)], 1, capacity)
-
-    def test_whole_capacity_is_the_same_every_tick(self):
-        doorway = self.make(2)
-        self.assertEqual([doorway.allowed(tick) for tick in range(5)], [2] * 5)
-
-    def test_fractional_capacity_keeps_the_average(self):
-        doorway = self.make(0.5)
-        self.assertEqual([doorway.allowed(tick) for tick in range(6)], [0, 1, 0, 1, 0, 1])
-        doorway = self.make(0.4)
-        self.assertEqual(sum(doorway.allowed(tick) for tick in range(50)), 20)
-
-
-class DoorLimitTest(ConfigTestCase):
+class DoorPassageTest(ConfigTestCase):
     def crowd(self, rows, cells):
         simulation = simulation_from_rows(rows)
         place_people(simulation, cells)
         return simulation
 
     def test_inner_door_is_not_limited(self):
-        config.exit_flow_per_cell = 10
         simulation = self.crowd(DOOR_ROOM, [(x, y) for x in range(1, 6) for y in range(1, 7)][:20])
-        for tick in range(1, 26):
+        for _ in range(25):
             walk_to_exit(simulation, max_steps=1)
         door = next(d for d in simulation.grid_world.door_flow.doorways if d.kind == "door")
         self.assertEqual(door.passed, 20)
 
-    def test_exit_lets_out_at_most_its_capacity(self):
-        simulation = self.crowd(ONE_CELL_EXIT, [(x, y) for x in range(6, 9) for y in range(1, 6)][:10])
-        for tick in range(1, 30):
-            walk_to_exit(simulation, max_steps=1)
-            exit_doorway = next(d for d in simulation.grid_world.door_flow.doorways if d.kind == "exit")
-            self.assertLessEqual(exit_doorway.passed, math.floor(exit_doorway.capacity * tick + 1e-9))
-        self.assertGreater(exit_doorway.passed, 0)
+    def test_all_three_exit_lanes_can_depart_on_the_first_tick(self):
+        simulation = self.crowd(WIDE_EXIT, [(8, 1), (8, 2), (8, 3)])
+        simulation.step([Action.RIGHT] * 3)
+        exit_doorway = simulation.grid_world.door_flow.doorway_at(0, 9, 2)
+        self.assertEqual(simulation.evacuated_count, 3)
+        self.assertEqual(exit_doorway.passed, 3)
+        self.assertEqual(exit_doorway.queue, 0)
 
-    def test_limit_slows_the_crowd_down(self):
+    def test_flow_tracking_does_not_change_departure_times(self):
         cells = [(x, y) for x in range(1, 6) for y in range(1, 7)][:20]
         config.door_flow_enabled = False
-        free = walk_to_exit(self.crowd(DOOR_ROOM, cells))
+        untracked = walk_to_exit(self.crowd(DOOR_ROOM, cells))
         config.door_flow_enabled = True
-        limited = walk_to_exit(self.crowd(DOOR_ROOM, cells))
-        self.assertEqual(len(free), 20)
-        self.assertEqual(len(limited), 20)
-        self.assertGreater(max(limited), max(free))
+        tracked = walk_to_exit(self.crowd(DOOR_ROOM, cells))
+        self.assertEqual(len(untracked), 20)
+        self.assertEqual(tracked, untracked)
 
-    def test_one_cell_exit_needs_two_and_a_half_ticks_per_person(self):
-        simulation = self.crowd(ONE_CELL_EXIT, [(x, y) for x in range(6, 9) for y in range(1, 6)][:10])
-        steps = walk_to_exit(simulation)
-        self.assertEqual(len(steps), 10)
-        self.assertGreaterEqual(max(steps) - min(steps), 10 / 0.4 - 3)
+    def test_one_cell_exit_allows_departures_on_consecutive_ticks(self):
+        simulation = self.crowd(ONE_CELL_EXIT, [(7, 2), (8, 2)])
+        self.assertEqual(walk_to_exit(simulation), [1, 2])
 
     def test_disabled_flow_changes_nothing(self):
         config.door_flow_enabled = False
@@ -122,18 +101,6 @@ class DoorLimitTest(ConfigTestCase):
         walk_to_exit(simulation)
         self.assertIsNone(simulation.grid_world.door_flow)
         self.assertEqual(simulation.evacuated_count, 2)
-
-
-class FairnessTest(unittest.TestCase):
-    def test_longest_waiting_person_leaves_first(self):
-        simulation = simulation_from_rows(WIDE_EXIT)
-        place_people(simulation, [(9, 1), (9, 2), (9, 3)])
-        door_flow = DoorFlow(simulation.grid_world)
-        exit_doorway = next(d for d in door_flow.doorways if d.kind == "exit")
-        exit_doorway.capacity = 1
-        first, second, third = simulation.evacuees
-        door_flow.waiting = {third: 5, second: 2}
-        self.assertEqual(door_flow.exit_departures(simulation.evacuees), [third])
 
 
 class TimelineTest(unittest.TestCase):
@@ -151,9 +118,8 @@ class TimelineTest(unittest.TestCase):
 
 
 class LiveQueueForecastTest(ConfigTestCase):
-    def test_exit_keeps_configured_capacity_and_excludes_own_followers_from_wait(self):
+    def test_exit_forecast_uses_observed_flow_and_excludes_own_followers_from_wait(self):
         config.door_flow_enabled = True
-        config.exit_flow_per_cell = 0.4
         simulation = simulation_from_rows(ONE_CELL_EXIT)
         place_people(simulation, [(8, 2), (8, 3)])
         own_drone = place_drone(simulation, 6, 2)
@@ -168,22 +134,25 @@ class LiveQueueForecastTest(ConfigTestCase):
         forecast = FlowForecast(simulation.grid_world)
         forecast.observe(simulation)
         self.assertEqual(flow.forecast_doorway(doorway).queue, 1)
-        self.assertAlmostEqual(flow.forecast_doorway(doorway).effective_capacity(), 0.4)
-        self.assertAlmostEqual(forecast.pass_ticks(doorway, 1), 2.5)
+        self.assertEqual(doorway.capacity, 1.0)
+        capacity = flow.forecast_doorway(doorway).effective_capacity()
+        self.assertLess(capacity, doorway.capacity)
+        self.assertAlmostEqual(forecast.pass_ticks(doorway, 1), 1 / capacity)
         self.assertAlmostEqual(forecast.wait_at(doorway, forecast.tick, own_drone), 0)
 
         simulation.drone_followers[other_person] = other_drone
         simulation.step([Action.STAY, Action.STAY])
         forecast.observe(simulation)
         self.assertEqual(flow.forecast_doorway(doorway).queue, 2)
-        self.assertAlmostEqual(forecast.wait_at(doorway, forecast.tick, own_drone), 2.5)
+        self.assertAlmostEqual(
+            forecast.wait_at(doorway, forecast.tick, own_drone), forecast.pass_ticks(doorway, 1)
+        )
 
 
 class InitialFlowEstimateTest(ConfigTestCase):
     def test_starting_crowd_changes_planned_exit_before_first_tick(self):
         config.door_flow_enabled = True
         config.door_reroute_enabled = True
-        config.exit_flow_per_cell = 0.4
         config.reroute_min_gain = 3
         simulation = compare_flow_rate.two_exit_simulation(random.Random(1000))
         coordinator = GlobalCoordinator(simulation.grid_world)
@@ -207,7 +176,6 @@ class InitialFlowEstimateTest(ConfigTestCase):
 
     def test_preview_matches_live_forecast_for_same_groups_and_routes(self):
         config.door_flow_enabled = True
-        config.exit_flow_per_cell = 0.4
         simulation = compare_flow_rate.two_exit_simulation(random.Random(1000))
         world = simulation.grid_world
         coordinator = GlobalCoordinator(world)
@@ -220,7 +188,6 @@ class InitialFlowEstimateTest(ConfigTestCase):
         self.assertEqual(estimate.total_people, 35)
         self.assertFalse(simulation.started)
         self.assertEqual(simulation.step_count, 0)
-        self.assertEqual(world.door_flow.tick, 0)
         self.assertIsNone(world.flow_forecast)
         self.assertEqual(simulation.drone_followers, {})
 

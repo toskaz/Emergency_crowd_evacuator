@@ -22,6 +22,7 @@ class EvacueeRoute:
     initialized: bool = False
     closest_exit: bool = False
     exit_committed: bool = False
+    exit_observed: bool = False
     last_request: tuple | None = None
 
 
@@ -116,56 +117,55 @@ class GlobalCoordinator:
             if node not in state.blocked and observable(node, cells):
                 state.blocked[node] = cells
 
-    def evacuee_route(self, person):
+    def evacuee_route(self, person, *, visible_only=False):
         start = self.get_agent_cluster(person)
         state = self.evacuee_routes.get(person)
         if state is None or start not in self._static_graph:
             return []
 
+        visible_exits = self._visible_evacuee_exits(person) if visible_only else []
+        if visible_only and not visible_exits:
+            return []
+
         remaining = state.route[state.route.index(start):] if start in state.route else []
         blocked_route = (state.blocked.keys() & set(remaining or state.route)) - {start}
         was_committed = state.exit_committed
-        if was_committed and remaining and not blocked_route:
+        if was_committed and state.exit_node in visible_exits:
+            state.exit_observed = True
+        keep_committed = was_committed and (not visible_only or state.exit_observed)
+        if keep_committed and remaining and not blocked_route:
             return state.route
 
         allowed = nx.subgraph_view(
             self._static_graph, filter_node=lambda node: node == start or node not in state.blocked
         )
-        if was_committed:
+        if keep_committed:
             route = self._shortest_evacuee_route(allowed, start, [state.exit_node])
             if route:
                 state.route = route
                 return route
 
+        if visible_only:
+            return self._commit_visible_exit(state, allowed, start, visible_exits)
+
         needs_new_exit = bool(blocked_route) or was_committed
         if needs_new_exit:
             state.exit_committed = False
+            state.exit_observed = False
             state.closest_exit = True
             state.exit_node = None
             state.route = []
             remaining = []
 
-        visible_exits = []
         if not person.smart and not needs_new_exit:
-            visible_exits = [
-                node for node, cells in self._exit_cells.items()
-                if node[0] == start[0]
-                and any(can_see(self.world, start[0], person.grid_x, person.grid_y, *cell,
-                                radius=config.evacuee_exit_vision_radius)
-                        for cell in cells)
-            ]
+            visible_exits = self._visible_evacuee_exits(person)
         request = (start, state.exit_node, frozenset(state.blocked), tuple(visible_exits))
         if not needs_new_exit and request == state.last_request:
             return state.route
         state.last_request = None if needs_new_exit else request
 
-        if visible_exits:
-            visible_route = self._shortest_evacuee_route(allowed, start, visible_exits)
-            if visible_route:
-                state.route = visible_route
-                state.exit_node = visible_route[-1]
-                state.exit_committed = True
-                return state.route
+        if visible_exits and self._commit_visible_exit(state, allowed, start, visible_exits):
+            return state.route
         if remaining:
             return state.route
         exits = self._exit_cells if state.closest_exit else [state.exit_node]
@@ -178,6 +178,28 @@ class GlobalCoordinator:
             state.exit_node = state.route[-1] if state.route else None
             state.exit_committed = was_committed and bool(state.route)
         return state.route
+
+    def has_seen_route_exit(self, person):
+        state = self.evacuee_routes.get(person)
+        return state is not None and state.exit_observed
+
+    def _visible_evacuee_exits(self, person):
+        return [
+            node for node, cells in self._exit_cells.items()
+            if node[0] == person.floor_id
+            and any(can_see(self.world, person.floor_id, person.grid_x, person.grid_y, *cell,
+                            radius=config.evacuee_exit_vision_radius)
+                    for cell in cells)
+        ]
+
+    def _commit_visible_exit(self, state, graph, start, exits):
+        route = self._shortest_evacuee_route(graph, start, exits)
+        if route:
+            state.route = route
+            state.exit_node = route[-1]
+            state.exit_committed = True
+            state.exit_observed = True
+        return route
 
     @staticmethod
     def _shortest_evacuee_route(graph, start, exits):

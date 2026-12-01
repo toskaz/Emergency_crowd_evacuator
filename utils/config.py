@@ -26,7 +26,6 @@ camera_offset_x = 0
 camera_offset_y = 0
 
 door_flow_enabled = True
-exit_flow_per_cell = 0.4
 door_flow_smoothing = 0.1
 door_congestion_ticks = 8
 door_congestion_streak = 3
