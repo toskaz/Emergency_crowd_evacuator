@@ -6,6 +6,7 @@ from flow_maps import (
     DOOR_ROOM,
     ONE_CELL_EXIT,
     WIDE_EXIT,
+    map_from_rows,
     place_drone,
     place_people,
     simulation_from_rows,
@@ -16,6 +17,8 @@ import compare_flow_rate
 from controls.flow_forecast import FlowForecast, door_timeline
 from controls.action import Action
 from controls.global_coordinator import GlobalCoordinator
+from grids.cluster import ClusterType
+from grids.cluster_grid import ClusterGrid
 from grids.door_flow import DoorFlow
 from map.cell import CellType
 from utils import config
@@ -44,10 +47,30 @@ def doorways_of(rows):
 
 
 class DoorwayWidthTest(unittest.TestCase):
-    def test_two_cell_door_has_width_two(self):
-        doors = [doorway for doorway in doorways_of(DOOR_ROOM) if doorway.kind == "door"]
-        self.assertEqual([doorway.width for doorway in doors], [2])
-        self.assertAlmostEqual(doors[0].capacity, 2)
+    def test_through_doors_are_detected_up_to_three_cells_wide(self):
+        for width in range(1, 5):
+            with self.subTest(width=width):
+                rows = (
+                    ["##############"] + ["#.....#......#"] * 2
+                    + ["#............#"] * width + ["#.....#......#"] * 2
+                    + ["##############"]
+                )
+                doors = [doorway for doorway in doorways_of(rows) if doorway.kind == "door"]
+                self.assertEqual(
+                    [(doorway.width, doorway.capacity) for doorway in doors],
+                    [(width, width)] if width <= 3 else [],
+                )
+
+    def test_three_sided_dead_end_is_ordinary_walkable_space(self):
+        for width in range(1, 4):
+            pocket_row = "#" * 4 + "." * width + "#" * (7 - width)
+            rows = ["#" * 11] + ["#.........#"] * 4 + [pocket_row] * 4 + ["#" * 11]
+            for rotation in range(4):
+                with self.subTest(width=width, rotation=rotation):
+                    clusters = ClusterGrid(map_from_rows(rows))
+                    self.assertEqual({cluster.type for cluster in clusters.clusters}, {ClusterType.NORMAL})
+                    self.assertEqual(sum(len(cluster.cells) for cluster in clusters.clusters), 36 + 4 * width)
+                rows = ["".join(column) for column in zip(*reversed(rows))]
 
     def test_corridor_is_one_doorway_with_its_width(self):
         corridor = max(doorways_of(CORRIDOR), key=lambda doorway: len(doorway.cells))

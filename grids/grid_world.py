@@ -141,8 +141,9 @@ class Grid_World:
         editor_links = self._snapshot_stair_links_by_cells(
             use_crop_origin=self.is_compiled_for_simulation
         )
+        # Numeric stair links use the legacy cluster numbering.
         temp_cluster_grids = {
-            fid: ClusterGrid(compiled_grid)
+            fid: ClusterGrid(compiled_grid, legacy_door_detection=True)
             for fid, (compiled_grid, _) in compiled_floors.items()
         }
 
@@ -258,7 +259,7 @@ class Grid_World:
                 for y, row in enumerate(floor_data["cells"]):
                     for x, cell_value in enumerate(row):
                         mg.set(x, y, CellType(cell_value))
-                temp_cluster_grids[fid] = ClusterGrid(mg)
+                temp_cluster_grids[fid] = ClusterGrid(mg, legacy_door_detection=True)
 
             editor_links = []
             for source_list, target_list in data["stair_links"]:

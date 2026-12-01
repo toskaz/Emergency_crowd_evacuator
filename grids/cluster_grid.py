@@ -11,15 +11,15 @@ CARDINAL_NEIGHBORS = ((1, 0), (-1, 0), (0, 1), (0, -1))
 
 
 class ClusterGrid:
-    def __init__(self, grid):
+    def __init__(self, grid, *, legacy_door_detection=False):
         self.grid = Grid(grid.width, grid.height)
         self.clusters = []
         self.adjacent_cluster_pairs = set()
         self.doorway_count = 0
-        self.build(grid)
+        self.build(grid, legacy_door_detection=legacy_door_detection)
 
-    def build(self, grid):
-        self.add_door_sectors(grid)
+    def build(self, grid, *, legacy_door_detection=False):
+        self.add_door_sectors(grid, legacy_door_detection=legacy_door_detection)
         cluster_width = 2 * cluster_size + 1
 
         for block_y in range(0, grid.height, cluster_width):
@@ -47,9 +47,10 @@ class ClusterGrid:
         self.clusters.append(cluster_class(type=cluster_type))
         return cluster_id
 
-    def add_door_sectors(self, grid):
-        candidates = set()
+    def add_door_sectors(self, grid, *, legacy_door_detection=False):
+        candidates = {}
         door_size = DOOR_CLUSTER_SIZE
+        minimum_width = door_size if legacy_door_detection else 1
         boundaries = (CellType.WALL, CellType.EXIT, CellType.STAIRS)
 
         def collect_spans(line):
@@ -61,11 +62,13 @@ class ClusterGrid:
                     opening.append((x, y))
                     continue
 
-                if len(opening) == door_size and (
+                width = len(opening)
+                if minimum_width <= width <= door_size and (
                     (start == CellType.WALL and end in (CellType.WALL, CellType.EXIT))
                     or (start == CellType.EXIT and end == CellType.WALL)
                 ):
-                    candidates.update(opening)
+                    for cell in opening:
+                        candidates[cell] = min(width, candidates.get(cell, width))
                 opening.clear()
                 start = end
 
@@ -90,6 +93,10 @@ class ClusterGrid:
                         component.add(neighbor)
                         pending.append(neighbor)
 
+            if not legacy_door_detection and not self._has_two_open_sides(grid, component):
+                continue
+
+            width = min(candidates[cell] for cell in component)
             doorway_id = self.doorway_count
             self.doorway_count += 1
             origin_x = min(x for x, _ in component)
@@ -100,7 +107,7 @@ class ClusterGrid:
                 left = origin_x + (x - origin_x) // door_size * door_size
                 top = origin_y + (y - origin_y) // door_size * door_size
                 cluster_id = self._add_cluster(ClusterType.DOOR)
-                self.clusters[cluster_id].width = door_size
+                self.clusters[cluster_id].width = width
                 self.clusters[cluster_id].doorway_id = doorway_id
                 self.grid.set(x, y, cluster_id)
                 pending = deque([(x, y)])
@@ -117,6 +124,19 @@ class ClusterGrid:
                         ):
                             self.grid.set(*neighbor, cluster_id)
                             pending.append(neighbor)
+
+    @staticmethod
+    def _has_two_open_sides(grid, component):
+        open_sides = 0
+        for dx, dy in CARDINAL_NEIGHBORS:
+            for x, y in component:
+                neighbor = (x + dx, y + dy)
+                if neighbor not in component and grid.in_bounds(*neighbor) and grid.get(*neighbor) != CellType.WALL:
+                    open_sides += 1
+                    if open_sides == 2:
+                        return True
+                    break
+        return False
 
     def add_exit_sectors(self, grid):
         seen = set()
