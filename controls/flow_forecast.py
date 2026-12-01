@@ -135,7 +135,7 @@ class FlowForecast:
     def free_at(self, doorway, arrival, exclude=None):
         observed = self.door_flow.forecast_doorway(doorway)
         capacity = observed.effective_capacity()
-        free = self.tick + observed.queue_ticks
+        free = self.tick + self.door_flow.forecast_queue_ticks(doorway, exclude)
         others = [
             (other, other_arrival, size)
             for other, other_arrival, size in self.reservations.get(doorway.key, ())

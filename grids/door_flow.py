@@ -1,5 +1,5 @@
 import math
-from collections import defaultdict
+from collections import Counter, defaultdict
 from copy import copy
 
 from grids.cluster import ClusterType
@@ -109,10 +109,16 @@ class DoorFlow:
                     self.approach_of[(floor_id, cluster_id)].append(doorway)
         self._topology = self._current_topology()
         self.forecast_doorways = {doorway.key: copy(doorway) for doorway in self.doorways}
+        self.queued_followers = {}
         self.newly_congested_for_drones = []
 
     def forecast_doorway(self, doorway):
         return self.forecast_doorways[doorway.key]
+
+    def forecast_queue_ticks(self, doorway, exclude=None):
+        observed = self.forecast_doorway(doorway)
+        own_queue = self.queued_followers.get(doorway.key, {}).get(exclude, 0)
+        return (observed.queue - own_queue) / observed.effective_capacity()
 
     def _current_topology(self):
         return tuple(
@@ -190,7 +196,7 @@ class DoorFlow:
 
     def end_tick(self, evacuees):
         queues = defaultdict(int)
-        drone_queues = defaultdict(int)
+        drone_queues = defaultdict(Counter)
         for evacuee in evacuees:
             if evacuee in self.moved or evacuee.in_stair_transit:
                 continue
@@ -205,18 +211,23 @@ class DoorFlow:
                 touched.add(own.key)
             for doorway in self.approach_of.get(node, ()):
                 touched.add(doorway.key)
+            drone = self.drone_followers.get(evacuee)
             for key in touched:
                 queues[key] += 1
-                if evacuee in self.drone_followers:
-                    drone_queues[key] += 1
+                if drone is not None:
+                    drone_queues[key][drone] += 1
 
+        self.queued_followers = drone_queues
         self.newly_congested = []
         self.newly_congested_for_drones = []
         for doorway in self.doorways:
             if self._update_queue(doorway, queues[doorway.key]):
                 self.newly_congested.append(doorway)
             forecast = self.forecast_doorway(doorway)
-            if self._update_queue(forecast, drone_queues[doorway.key]):
+            # The exit meter already defines its service rate, even before anyone reaches it.
+            if self._update_queue(
+                forecast, sum(drone_queues[doorway.key].values()), measure_capacity=doorway.kind != "exit"
+            ):
                 self.newly_congested_for_drones.append(forecast)
 
         active = set(evacuees)
@@ -228,12 +239,12 @@ class DoorFlow:
         self.tick += 1
 
     @staticmethod
-    def _update_queue(doorway, queue):
+    def _update_queue(doorway, queue, *, measure_capacity=True):
         doorway.queue = queue
         doorway.max_queue = max(doorway.max_queue, queue)
         doorway.total_wait += queue
         doorway.passed += doorway.passed_this_tick
-        if queue > 0:
+        if queue > 0 and measure_capacity:
             observed = min(doorway.passed_this_tick, doorway.capacity)
             doorway.measured_capacity += config.door_flow_smoothing * (
                 observed - doorway.measured_capacity

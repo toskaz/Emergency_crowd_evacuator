@@ -7,6 +7,7 @@ from flow_maps import (
     DOOR_ROOM,
     ONE_CELL_EXIT,
     WIDE_EXIT,
+    place_drone,
     place_people,
     simulation_from_rows,
     walk_to_exit,
@@ -14,6 +15,7 @@ from flow_maps import (
 
 import compare_flow_rate
 from controls.flow_forecast import FlowForecast, door_timeline
+from controls.action import Action
 from controls.global_coordinator import GlobalCoordinator
 from grids.door_flow import DoorFlow, Doorway
 from map.cell import CellType
@@ -146,6 +148,35 @@ class TimelineTest(unittest.TestCase):
     def test_group_of_twenty_through_two_cell_door(self):
         timeline = door_timeline([("A", 0, 20)], 2.0)
         self.assertEqual(timeline[0][3], 10)
+
+
+class LiveQueueForecastTest(ConfigTestCase):
+    def test_exit_keeps_configured_capacity_and_excludes_own_followers_from_wait(self):
+        config.door_flow_enabled = True
+        config.exit_flow_per_cell = 0.4
+        simulation = simulation_from_rows(ONE_CELL_EXIT)
+        place_people(simulation, [(8, 2), (8, 3)])
+        own_drone = place_drone(simulation, 6, 2)
+        other_drone = place_drone(simulation, 6, 3)
+        own_person, other_person = simulation.evacuees
+        simulation.drone_followers = {own_person: own_drone}
+        for _ in range(10):
+            simulation.step([Action.STAY, Action.STAY])
+
+        flow = simulation.grid_world.door_flow
+        doorway = flow.doorway_at(0, 9, 2)
+        forecast = FlowForecast(simulation.grid_world)
+        forecast.observe(simulation)
+        self.assertEqual(flow.forecast_doorway(doorway).queue, 1)
+        self.assertAlmostEqual(flow.forecast_doorway(doorway).effective_capacity(), 0.4)
+        self.assertAlmostEqual(forecast.pass_ticks(doorway, 1), 2.5)
+        self.assertAlmostEqual(forecast.wait_at(doorway, forecast.tick, own_drone), 0)
+
+        simulation.drone_followers[other_person] = other_drone
+        simulation.step([Action.STAY, Action.STAY])
+        forecast.observe(simulation)
+        self.assertEqual(flow.forecast_doorway(doorway).queue, 2)
+        self.assertAlmostEqual(forecast.wait_at(doorway, forecast.tick, own_drone), 2.5)
 
 
 class InitialFlowEstimateTest(ConfigTestCase):

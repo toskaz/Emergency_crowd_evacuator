@@ -21,6 +21,7 @@ class EvacueeRoute:
     blocked: dict = field(default_factory=dict)
     initialized: bool = False
     closest_exit: bool = False
+    exit_committed: bool = False
     last_request: tuple | None = None
 
 
@@ -123,14 +124,29 @@ class GlobalCoordinator:
 
         remaining = state.route[state.route.index(start):] if start in state.route else []
         blocked_route = (state.blocked.keys() & set(remaining or state.route)) - {start}
-        if blocked_route:
+        was_committed = state.exit_committed
+        if was_committed and remaining and not blocked_route:
+            return state.route
+
+        allowed = nx.subgraph_view(
+            self._static_graph, filter_node=lambda node: node == start or node not in state.blocked
+        )
+        if was_committed:
+            route = self._shortest_evacuee_route(allowed, start, [state.exit_node])
+            if route:
+                state.route = route
+                return route
+
+        needs_new_exit = bool(blocked_route) or was_committed
+        if needs_new_exit:
+            state.exit_committed = False
             state.closest_exit = True
             state.exit_node = None
             state.route = []
             remaining = []
 
         visible_exits = []
-        if not person.smart:
+        if not person.smart and not needs_new_exit:
             visible_exits = [
                 node for node, cells in self._exit_cells.items()
                 if node[0] == start[0]
@@ -139,18 +155,16 @@ class GlobalCoordinator:
                         for cell in cells)
             ]
         request = (start, state.exit_node, frozenset(state.blocked), tuple(visible_exits))
-        if not blocked_route and request == state.last_request:
+        if not needs_new_exit and request == state.last_request:
             return state.route
-        state.last_request = None if blocked_route else request
+        state.last_request = None if needs_new_exit else request
 
-        allowed = nx.subgraph_view(
-            self._static_graph, filter_node=lambda node: node == start or node not in state.blocked
-        )
-        if visible_exits and not blocked_route:
+        if visible_exits:
             visible_route = self._shortest_evacuee_route(allowed, start, visible_exits)
             if visible_route:
                 state.route = visible_route
                 state.exit_node = visible_route[-1]
+                state.exit_committed = True
                 return state.route
         if remaining:
             return state.route
@@ -162,6 +176,7 @@ class GlobalCoordinator:
             state.route = self._shortest_evacuee_route(allowed, start, self._exit_cells)
         if state.closest_exit:
             state.exit_node = state.route[-1] if state.route else None
+            state.exit_committed = was_committed and bool(state.route)
         return state.route
 
     @staticmethod
