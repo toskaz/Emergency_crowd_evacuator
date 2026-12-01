@@ -9,12 +9,8 @@ from grids.cluster_grid import ClusterGrid
 from grids.floor import Floor
 from grids.grid import Grid
 from grids.map_grid import Map_Grid
-<<<<<<< HEAD
 from map.cell import CellType, EVACUEE_CELLS
-=======
 from grids.sparse_grid import SparseGrid
-from map.cell import CellType
->>>>>>> feat/infinite-editor-grid
 
 
 logger = logging.getLogger(__name__)
