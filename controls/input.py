@@ -8,6 +8,15 @@ def handle_input(context):
             context.handle_resize(event.w, event.h)
             continue
 
+        if event.type in (
+            pygame.MOUSEBUTTONDOWN,
+            pygame.MOUSEBUTTONUP,
+            pygame.MOUSEMOTION,
+            pygame.MOUSEWHEEL,
+        ) and hasattr(context.state, "captures_preview_event"):
+            if context.state.captures_preview_event(context, event):
+                continue
+
         if event.type == pygame.MOUSEBUTTONDOWN and hasattr(context.state, 'handle_raw_mouse'):
             context.state.handle_raw_mouse(context, event)
 
