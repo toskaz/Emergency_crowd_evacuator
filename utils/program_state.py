@@ -245,6 +245,108 @@ class ProgramState:
     def on_floor_changed(self, program):
         pass
 
+    def _build_sim_floor_tabs_and_preview(self, program, mgr, world):
+        self._floor_tabs = {}
+        self._btn_floor_preview = None
+        floor_count = len(world.floors) if world else 1
+        active_floor_id = world.active_floor_id if world else 0
+        tab_x = 14
+        for f_id in range(floor_count):
+            is_active = (f_id == active_floor_id)
+            obj_id = "#floor_tab_active" if is_active else "#floor_tab_inactive"
+            tab_btn = pygame_gui.elements.UIButton(
+                pygame.Rect(tab_x, 52, 100, 32),
+                f"Floor {f_id + 1}",
+                manager=mgr,
+                object_id=obj_id,
+            )
+            self._floor_tabs[f_id] = tab_btn
+            tab_x += 106
+        if floor_count > 1:
+            preview = getattr(program, "floor_preview", None)
+            if preview is not None and program.simulation is not None:
+                preview.sync(program.simulation)
+            preview_open = bool(preview and preview.is_open)
+            btn = pygame_gui.elements.UIButton(
+                pygame.Rect(tab_x + 6, 52, 126, 32),
+                "Floor Preview",
+                manager=mgr,
+                object_id="#floor_tab_active" if preview_open else "#floor_tab_inactive",
+            )
+            self._btn_floor_preview = btn
+
+    def _handle_sim_preview_ui(self, program, event):
+        if event.ui_element != getattr(self, "_btn_floor_preview", None):
+            return False
+        preview = getattr(program, "floor_preview", None)
+        if preview is not None and program.simulation is not None:
+            preview.toggle(program.simulation)
+            self._rebuild_ui(program)
+        return True
+
+    def _handle_sim_preview_mouse(self, program, event):
+        preview = getattr(program, "floor_preview", None)
+        if preview is None or not preview.is_open:
+            return False
+        was_open = preview.is_open
+        consumed = preview.handle_mouse_down(event.pos, event.button, program.simulation)
+        if consumed and was_open and not preview.is_open:
+            self._rebuild_ui(program)
+        return consumed
+
+    def _handle_sim_preview_motion(self, program, event):
+        preview = getattr(program, "floor_preview", None)
+        if preview is None or not preview.is_open:
+            return False
+        return preview.handle_mouse_motion(event.pos, program.screen.get_size(), sidebar_w=SIDEBAR_WIDTH, top_bar_h=TOP_BAR_HEIGHT)
+
+    def _handle_sim_preview_up(self, program, event):
+        preview = getattr(program, "floor_preview", None)
+        if preview is None:
+            return False
+        return preview.handle_mouse_up(event.button)
+
+    def _handle_sim_preview_wheel(self, program, event):
+        preview = getattr(program, "floor_preview", None)
+        if preview is None or not preview.is_open:
+            return False
+        return preview.handle_mouse_wheel(pygame.mouse.get_pos())
+
+    def captures_preview_event(self, program, event):
+        if self.name not in ("simulation_running", "simulation_paused", "simulation_editor"):
+            return False
+        if event.type == pygame.MOUSEBUTTONDOWN:
+            return self._handle_sim_preview_mouse(program, event)
+        if event.type == pygame.MOUSEBUTTONUP:
+            return self._handle_sim_preview_up(program, event)
+        if event.type == pygame.MOUSEMOTION:
+            return self._handle_sim_preview_motion(program, event)
+        if event.type == pygame.MOUSEWHEEL:
+            return self._handle_sim_preview_wheel(program, event)
+        return False
+
+    def render_overlay(self, program):
+        if self.name in ("simulation_running", "simulation_paused", "simulation_editor"):
+            self._render_sim_floor_preview(program)
+
+    def _render_sim_floor_preview(self, program):
+        preview = getattr(program, "floor_preview", None)
+        if preview is None or not preview.is_open or program.simulation is None:
+            return
+        if preview.sync(program.simulation):
+            self._rebuild_ui(program)
+            return
+        preview.render(
+            program.screen,
+            self.font,
+            self.tiny_font,
+            program.simulation,
+            program.view_options,
+            getattr(program, "drone_routes", {}),
+            sidebar_w=SIDEBAR_WIDTH,
+            top_bar_h=TOP_BAR_HEIGHT,
+        )
+
     def render(self, program):
         program.window.draw_simulation(program, self.key_bindings)
 
@@ -371,6 +473,8 @@ class MainMenuState(ProgramState):
         program.view_options.show_plan_overlay = False
         program.drone_routes = {}
         program.link_stairs_mode = False
+        if getattr(program, "floor_preview", None) is not None:
+            program.floor_preview.reset()
         self._notice_dialog = None
         self._hovered_cta = None
         self._hovered_recent_idx = None
@@ -734,11 +838,11 @@ class MainMenuState(ProgramState):
                     elif val == 5:
                         col = (56, 189, 248)    # STAIRS
                     elif val == CellType.EVACUEE:
-                        col = (250, 204, 21)    # EVACUEE
+                        col = Color.EVACUEE.value    # EVACUEE
                     elif val == CellType.SMART_EVACUEE:
                         col = Color.SMART_EVACUEE.value
                     elif val == 4:
-                        col = (244, 63, 94)     # DRONE
+                        col = (220, 20, 60)
                     else:
                         continue
                     pygame.draw.rect(surf, col, pygame.Rect(px, py, px_size, px_size))
@@ -3339,6 +3443,8 @@ class EditorState(ProgramState):
         return False
 
     def enter(self, program):
+        if getattr(program, "floor_preview", None) is not None:
+            program.floor_preview.reset()
         program.view_options.show_heatmap = False
         program.view_options.show_clusters = False
         program.view_options.show_cluster_connections = False
@@ -4309,12 +4415,15 @@ class SimulationRunningState(ProgramState):
         self._btn_finish = None
         self._routing_dropdown = None
         self._speed_buttons = {}
+        self._btn_floor_preview = None
 
     def enter(self, program):
         if program.simulation and not program.simulation.started:
             program.drone_mode_notice = ""
             program.simulation_options.autonomous_drones = True
             program.simulation.start()
+        if hasattr(program, "flush_pending_hazard_replan"):
+            program.flush_pending_hazard_replan()
         if not getattr(program, "drone_routes", None):
             program.plan_drone_routes()
         program.sim_accumulator = program.simulation.get_step_duration_s() if program.simulation else 0.5
@@ -4368,21 +4477,7 @@ class SimulationRunningState(ProgramState):
         )
 
         world = program.simulation.grid_world if program.simulation else None
-        floor_count = len(world.floors) if world else 1
-        active_floor_id = world.active_floor_id if world else 0
-
-        tab_x = 14
-        for f_id in range(floor_count):
-            is_active = (f_id == active_floor_id)
-            obj_id = "#floor_tab_active" if is_active else "#floor_tab_inactive"
-            tab_btn = pygame_gui.elements.UIButton(
-                pygame.Rect(tab_x, 52, 100, 32),
-                f"Floor {f_id + 1}",
-                manager=program.ui_manager,
-                object_id=obj_id,
-            )
-            self._floor_tabs[f_id] = tab_btn
-            tab_x += 106
+        self._build_sim_floor_tabs_and_preview(program, program.ui_manager, world)
 
         tool_x = sidebar_x + 16
         tool_w = 248
@@ -4507,6 +4602,8 @@ class SimulationRunningState(ProgramState):
             program.ui_manager.clear_and_reset()
 
     def handle_ui_event(self, program, event):
+        if self._handle_sim_preview_ui(program, event):
+            return
         if event.ui_element == self._save_btn:
             _save_project(program)
         elif event.ui_element == self._btn_start_sim:
@@ -4553,6 +4650,8 @@ class SimulationRunningState(ProgramState):
                     program.drone_controller.reset()
                 if program.rl_evacuee_controller is not None:
                     program.rl_evacuee_controller.reset()
+                if getattr(program, "floor_preview", None) is not None:
+                    program.floor_preview.reset()
                 program.plan_drone_routes()
             program.transition_to(SimulationPausedState())
         elif event.ui_element == getattr(self, "_btn_zoom_in", None):
@@ -4574,6 +4673,7 @@ class SimulationRunningState(ProgramState):
                 if event.ui_element == tab_btn:
                     world = program.simulation.grid_world
                     if f_id != world.active_floor_id:
+                        program.save_active_floor_camera()
                         world.set_active_floor(f_id)
                         program.update_window_for_active_floor()
                         self.on_floor_changed(program)
@@ -4598,6 +4698,8 @@ class SimulationRunningState(ProgramState):
                     program.drone_controller.reset()
                 if program.rl_evacuee_controller is not None:
                     program.rl_evacuee_controller.reset()
+                if getattr(program, "floor_preview", None) is not None:
+                    program.floor_preview.reset()
                 program.plan_drone_routes()
             program.transition_to(SimulationPausedState())
         elif key == pygame.K_s and pygame.key.get_mods() & (pygame.KMOD_CTRL | pygame.KMOD_META):
@@ -4630,22 +4732,30 @@ class SimulationRunningState(ProgramState):
             self._rebuild_ui(program)
 
     def handle_mouse_wheel(self, program, event):
+        if self._handle_sim_preview_wheel(program, event):
+            return
         if event.y > 0:
             self._zoom(program, 1.2, pygame.mouse.get_pos())
         elif event.y < 0:
             self._zoom(program, 0.833, pygame.mouse.get_pos())
 
     def handle_mouse_up(self, program, event):
+        if self._handle_sim_preview_up(program, event):
+            return
         if event.button == 2:
             self._is_panning = False
             program.save_active_floor_camera()
 
     def handle_mouse(self, program, event):
+        if self._handle_sim_preview_mouse(program, event):
+            return
         if event.type == pygame.MOUSEBUTTONDOWN and event.button == 2:
             self._is_panning = True
             self._pan_start = event.pos
 
     def handle_mouse_motion(self, program, event):
+        if self._handle_sim_preview_motion(program, event):
+            return
         if getattr(self, "_is_panning", False) and getattr(self, "_pan_start", None) is not None:
             dx = event.pos[0] - self._pan_start[0]
             dy = event.pos[1] - self._pan_start[1]
@@ -4655,6 +4765,8 @@ class SimulationRunningState(ProgramState):
             self._pan_start = event.pos
 
     def on_floor_changed(self, program):
+        if getattr(program, "floor_preview", None) is not None and program.simulation is not None:
+            program.floor_preview.sync(program.simulation)
         self._rebuild_ui(program)
 
     def update(self, program):
@@ -4696,6 +4808,10 @@ class SimulationRunningState(ProgramState):
             program.simulation.step(evacuee_actions, drone_actions)
             if options.action is Action.USE_STAIRS:
                 options.action = Action.STAY
+
+            if getattr(program, "floor_preview", None) is not None:
+                if program.floor_preview.sync(program.simulation):
+                    self._rebuild_ui(program)
 
             if program.simulation.started and len(program.simulation.evacuees) == 0:
                 program.transition_to(ResultsState())
@@ -4754,9 +4870,13 @@ class SimulationPausedState(ProgramState):
         self._routing_dropdown = None
         self.drone_policy_dropdown = None
         self._speed_buttons = {}
+        self._btn_floor_preview = None
         self.initial_flow_estimate = None
 
     def enter(self, program):
+        if getattr(program, "floor_preview", None) is not None and program.simulation is not None:
+            program.floor_preview.sync(program.simulation)
+            
         self._refresh_initial_flow_estimate(program)
         self._rebuild_ui(program)
 
@@ -4819,20 +4939,7 @@ class SimulationPausedState(ProgramState):
         )
 
         world = program.simulation.grid_world if program.simulation else None
-        floor_count = len(world.floors) if world else 1
-        active_floor_id = world.active_floor_id if world else 0
-        tab_x = 14
-        for f_id in range(floor_count):
-            is_active = (f_id == active_floor_id)
-            obj_id = "#floor_tab_active" if is_active else "#floor_tab_inactive"
-            tab_btn = pygame_gui.elements.UIButton(
-                pygame.Rect(tab_x, 52, 100, 32),
-                f"Floor {f_id + 1}",
-                manager=program.ui_manager,
-                object_id=obj_id,
-            )
-            self._floor_tabs[f_id] = tab_btn
-            tab_x += 106
+        self._build_sim_floor_tabs_and_preview(program, program.ui_manager, world)
 
         tool_x = sidebar_x + 16
         tool_w = 248
@@ -4961,6 +5068,8 @@ class SimulationPausedState(ProgramState):
         )
 
     def handle_ui_event(self, program, event):
+        if self._handle_sim_preview_ui(program, event):
+            return
         if event.ui_element == self._save_btn:
             _save_project(program)
         elif event.ui_element == self._btn_resume:
@@ -5003,6 +5112,8 @@ class SimulationPausedState(ProgramState):
                     program.drone_controller.reset()
                 if program.rl_evacuee_controller is not None:
                     program.rl_evacuee_controller.reset()
+                if getattr(program, "floor_preview", None) is not None:
+                    program.floor_preview.reset()
                 program.plan_drone_routes()
             self.enter(program)
         elif event.ui_element == getattr(self, "_btn_zoom_in", None):
@@ -5030,6 +5141,7 @@ class SimulationPausedState(ProgramState):
                 if event.ui_element == tab_btn:
                     world = program.simulation.grid_world
                     if f_id != world.active_floor_id:
+                        program.save_active_floor_camera()
                         world.set_active_floor(f_id)
                         program.update_window_for_active_floor()
                         self.on_floor_changed(program)
@@ -5052,6 +5164,8 @@ class SimulationPausedState(ProgramState):
                     program.drone_controller.reset()
                 if program.rl_evacuee_controller is not None:
                     program.rl_evacuee_controller.reset()
+                if getattr(program, "floor_preview", None) is not None:
+                    program.floor_preview.reset()
                 program.plan_drone_routes()
             self.enter(program)
         elif key == pygame.K_s and pygame.key.get_mods() & (pygame.KMOD_CTRL | pygame.KMOD_META):
@@ -5084,22 +5198,30 @@ class SimulationPausedState(ProgramState):
             self._rebuild_ui(program)
 
     def handle_mouse_wheel(self, program, event):
+        if self._handle_sim_preview_wheel(program, event):
+            return
         if event.y > 0:
             self._zoom(program, 1.2, pygame.mouse.get_pos())
         elif event.y < 0:
             self._zoom(program, 0.833, pygame.mouse.get_pos())
 
     def handle_mouse_up(self, program, event):
+        if self._handle_sim_preview_up(program, event):
+            return
         if event.button == 2:
             self._is_panning = False
             program.save_active_floor_camera()
 
     def handle_mouse(self, program, event):
+        if self._handle_sim_preview_mouse(program, event):
+            return
         if event.type == pygame.MOUSEBUTTONDOWN and event.button == 2:
             self._is_panning = True
             self._pan_start = event.pos
 
     def handle_mouse_motion(self, program, event):
+        if self._handle_sim_preview_motion(program, event):
+            return
         if getattr(self, "_is_panning", False) and getattr(self, "_pan_start", None) is not None:
             dx = event.pos[0] - self._pan_start[0]
             dy = event.pos[1] - self._pan_start[1]
@@ -5109,6 +5231,8 @@ class SimulationPausedState(ProgramState):
             self._pan_start = event.pos
 
     def on_floor_changed(self, program):
+        if getattr(program, "floor_preview", None) is not None and program.simulation is not None:
+            program.floor_preview.sync(program.simulation)
         self._rebuild_ui(program)
 
     def render(self, program):
@@ -5152,18 +5276,24 @@ class SimulationEditorState(ProgramState):
         self._nav_sim = None
         self._btn_done = None
         self._btn_clear_hazards = None
+        self._btn_floor_preview = None
 
     def enter(self, program):
+        if getattr(program, "floor_preview", None) is not None and program.simulation is not None:
+            program.floor_preview.sync(program.simulation)
         self._rebuild_ui(program)
 
     def on_floor_changed(self, program):
+        if getattr(program, "floor_preview", None) is not None and program.simulation is not None:
+            program.floor_preview.sync(program.simulation)
         self._rebuild_ui(program)
 
     def handle_resize(self, program, *args):
         self._rebuild_ui(program)
 
     def exit(self, program):
-        program.replan_drone_routes_after_hazard()
+        if hasattr(program, "flush_pending_hazard_replan"):
+            program.flush_pending_hazard_replan()
         if program.ui_manager is not None:
             program.ui_manager.clear_and_reset()
 
@@ -5211,21 +5341,7 @@ class SimulationEditorState(ProgramState):
         )
 
         world = program.simulation.grid_world if program.simulation else None
-        floor_count = len(world.floors) if world else 1
-        active_floor_id = world.active_floor_id if world else 0
-
-        tab_x = 14
-        for f_id in range(floor_count):
-            is_active = (f_id == active_floor_id)
-            obj_id = "#floor_tab_active" if is_active else "#floor_tab_inactive"
-            tab_btn = pygame_gui.elements.UIButton(
-                pygame.Rect(tab_x, 52, 100, 32),
-                f"Floor {f_id + 1}",
-                manager=program.ui_manager,
-                object_id=obj_id,
-            )
-            self._floor_tabs[f_id] = tab_btn
-            tab_x += 106
+        self._build_sim_floor_tabs_and_preview(program, program.ui_manager, world)
 
         tool_x = sidebar_x + 16
         tool_w = 248
@@ -5274,12 +5390,16 @@ class SimulationEditorState(ProgramState):
             self._rebuild_ui(program)
 
     def handle_mouse_wheel(self, program, event):
+        if self._handle_sim_preview_wheel(program, event):
+            return
         if event.y > 0:
             self._zoom(program, 1.2, pygame.mouse.get_pos())
         elif event.y < 0:
             self._zoom(program, 0.833, pygame.mouse.get_pos())
 
     def handle_ui_event(self, program, event):
+        if self._handle_sim_preview_ui(program, event):
+            return
         if event.ui_element == self._save_btn:
             _save_project(program)
         elif event.ui_element == self._menu_btn:
@@ -5292,8 +5412,15 @@ class SimulationEditorState(ProgramState):
         elif event.ui_element in (self._nav_sim, self._btn_done):
             program.transition_to(SimulationPausedState())
         elif event.ui_element == self._btn_clear_hazards:
-            program.simulation.grid_world.clear_temporary_walls()
-            program.replan_drone_routes_after_hazard()
+            world = program.simulation.grid_world
+            had_hazards = any(
+                any(any(row) for row in fl.temporary_wall_grid.cells)
+                for fl in world.floors.values()
+                if getattr(fl, "temporary_wall_grid", None)
+            )
+            world.clear_temporary_walls()
+            if had_hazards:
+                program.on_hazard_modified()
             self._rebuild_ui(program)
         elif event.ui_element == getattr(self, "_btn_zoom_in", None):
             canvas_w = max(100, program.screen.get_width() - SIDEBAR_WIDTH)
@@ -5306,6 +5433,7 @@ class SimulationEditorState(ProgramState):
                 if event.ui_element == tab_btn:
                     world = program.simulation.grid_world
                     if f_id != world.active_floor_id:
+                        program.save_active_floor_camera()
                         world.set_active_floor(f_id)
                         program.update_window_for_active_floor()
                         self.on_floor_changed(program)
@@ -5331,6 +5459,8 @@ class SimulationEditorState(ProgramState):
             program.save_active_floor_camera()
 
     def handle_mouse(self, program, event):
+        if self._handle_sim_preview_mouse(program, event):
+            return
         if event.button == 2:
             self._is_panning = True
             self._pan_start = event.pos
@@ -5346,18 +5476,22 @@ class SimulationEditorState(ProgramState):
         if event.button == 1:
             current_cell = world.map_grid.get(grid_x, grid_y)
             if current_cell not in (CellType.WALL, CellType.EXIT):
-                world.set_temporary_wall(world.active_floor_id, grid_x, grid_y, True)
-                program.replan_drone_routes_after_hazard()
+                if world.set_temporary_wall(world.active_floor_id, grid_x, grid_y, True):
+                    program.on_hazard_modified()
         elif event.button == 3:
-            world.set_temporary_wall(world.active_floor_id, grid_x, grid_y, False)
-            program.replan_drone_routes_after_hazard()
+            if world.set_temporary_wall(world.active_floor_id, grid_x, grid_y, False):
+                program.on_hazard_modified()
 
     def handle_mouse_up(self, program, event):
+        if self._handle_sim_preview_up(program, event):
+            return
         if event.button == 2:
             self._is_panning = False
             program.save_active_floor_camera()
 
     def handle_mouse_motion(self, program, event):
+        if self._handle_sim_preview_motion(program, event):
+            return
         if getattr(self, "_is_panning", False) and getattr(self, "_pan_start", None) is not None:
             dx = event.pos[0] - self._pan_start[0]
             dy = event.pos[1] - self._pan_start[1]
@@ -5380,11 +5514,11 @@ class SimulationEditorState(ProgramState):
         if buttons[0]:
             current_cell = world.map_grid.get(grid_x, grid_y)
             if current_cell not in (CellType.WALL, CellType.EXIT):
-                world.set_temporary_wall(world.active_floor_id, grid_x, grid_y, True)
-                program.replan_drone_routes_after_hazard()
+                if world.set_temporary_wall(world.active_floor_id, grid_x, grid_y, True):
+                    program.on_hazard_modified()
         elif buttons[2]:
-            world.set_temporary_wall(world.active_floor_id, grid_x, grid_y, False)
-            program.replan_drone_routes_after_hazard()
+            if world.set_temporary_wall(world.active_floor_id, grid_x, grid_y, False):
+                program.on_hazard_modified()
 
     def render(self, program):
         program.window.draw_simulation(program, self.key_bindings)
@@ -5435,6 +5569,8 @@ class ResultsState(ProgramState):
         self.tiny_font = get_font(11, bold=True)
 
     def enter(self, program):
+        if getattr(program, "floor_preview", None) is not None:
+            program.floor_preview.reset()
         if program.ui_manager is None:
             return
         program.ui_manager.clear_and_reset()

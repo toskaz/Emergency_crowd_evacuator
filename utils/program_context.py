@@ -11,6 +11,7 @@ from controls.drone_astar import AStarDroneController
 from controls.evacuee_rl import QLearningFollowController
 from controls.flow_forecast import FlowRerouter
 from controls.global_coordinator import GlobalCoordinator
+from graphics.floor_preview import FloorMiniPreview
 from graphics.window import Window
 from graphics.fonts import init_ui_manager_fonts
 from map.floorplan_loader import build_aligned_reference_surface, restore_reference_image
@@ -79,6 +80,8 @@ class ProgramContext:
         self.pending_floor_clone = None
         self.loaded_project_dir = None
         self.calibrated_floors = []
+        self.floor_preview = FloorMiniPreview()
+        self.hazards_dirty = False
         self.running = True
 
         self.drone_routes = {}
@@ -183,6 +186,8 @@ class ProgramContext:
         self.simulation.grid_world.add_floor_from_map(map_grid, floor_height_m=h)
         self.simulation.grid_world.same_height_for_all = self.same_height_for_all
         self.loaded_project_dir = None
+        self.hazards_dirty = False
+        self.floor_preview.reset()
 
         screen_width, screen_height = self.screen.get_size()
 
@@ -207,6 +212,8 @@ class ProgramContext:
         self.simulation.grid_world.from_dict(data)
         self.same_height_for_all = getattr(self.simulation.grid_world, "same_height_for_all", True)
         self.loaded_project_dir = str(Path(project_path).resolve().parent) if project_path else None
+        self.hazards_dirty = False
+        self.floor_preview.reset()
 
         any_ref_restored = False
         for floor in self.simulation.grid_world.floors.values():
@@ -313,6 +320,7 @@ class ProgramContext:
             self.drone_controller.invalidate()
         if self.rl_drone_controller is not None:
             self.rl_drone_controller.reset()
+        self.hazards_dirty = False
 
     def replan_drone_routes_after_hazard(self):
         if self.coordinator is None or not self.simulation:
@@ -328,3 +336,38 @@ class ProgramContext:
             self.drone_controller.invalidate()
         if self.rl_drone_controller is not None:
             self.rl_drone_controller.invalidate()
+        self.hazards_dirty = False
+
+    def on_hazard_modified(self):
+        if self.simulation is None:
+            return
+        self.floor_preview.invalidate_cache()
+        state_name = getattr(getattr(self, "state", None), "name", "")
+        if state_name in ("simulation_paused", "simulation_editor"):
+            self.hazards_dirty = True
+        else:
+            self.replan_drone_routes_after_hazard()
+
+    def flush_pending_hazard_replan(self):
+        if self.hazards_dirty:
+            self.replan_drone_routes_after_hazard()
+            self.hazards_dirty = False
+
+    def step_paused_simulation(self):
+        if self.simulation is None:
+            return
+        self.flush_pending_hazard_replan()
+        options = self.simulation_options
+        if options.rl_evacuees and self.rl_evacuee_controller:
+            evacuee_actions = self.rl_evacuee_controller.get_actions(self.simulation)
+        else:
+            from controls.action_controller import get_actions
+            evacuee_actions = get_actions(self.simulation.evacuees, options.action)
+        if options.autonomous_drones and self.drone_controller:
+            self.reroute_for_door_flow()
+            drone_actions = self.autonomous_drone_actions()
+        else:
+            from controls.action_controller import get_actions
+            drone_actions = get_actions(self.simulation.drones, options.action)
+        self.simulation.step(evacuee_actions, drone_actions)
+        self.floor_preview.sync(self.simulation)

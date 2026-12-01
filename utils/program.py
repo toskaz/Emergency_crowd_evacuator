@@ -36,6 +36,9 @@ class Program:
             if context.ui_manager is not None and screen is not None:
                 context.ui_manager.draw_ui(screen)
 
+            if hasattr(context.state, "render_overlay"):
+                context.state.render_overlay(context)
+
             pygame.display.flip()
 
         pygame.quit()
