@@ -7,7 +7,10 @@ drawing_size = 8
 acceptance_threshold = 0.40
 
 navigation_block_size = 4
-drone_lead_distance = 3
+drone_pacing_radius = 6
+drone_pacing_min_followers = 2
+drone_startup_wait_ticks = 15
+drone_startup_join_radius = 3
 drone_lookahead_clusters = 2
 drone_wall_clearance = 3
 drone_wall_cost = 2.0

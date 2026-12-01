@@ -37,6 +37,78 @@ def corridor(width, people, *, smart_people=(), drone=None, drones=(), exits=Non
 
 
 class EvacueeNavigationTest(unittest.TestCase):
+    def test_drone_with_no_followers_waits_fifteen_ticks_at_startup(self):
+        simulation = corridor(50, [27], drone=30, exits=[49])
+        coordinator = GlobalCoordinator(simulation.grid_world)
+        routes = coordinator.plan_initial_routes(simulation.drones)
+        controller = AStarDroneController()
+
+        for _ in range(config.drone_startup_wait_ticks):
+            self.assertEqual(controller.get_actions(simulation, routes), [Action.STAY])
+            simulation.step([Action.STAY], [Action.STAY])
+        self.assertEqual(controller.get_actions(simulation, routes), [Action.RIGHT])
+
+    def test_drone_startup_wait_ends_when_a_follower_comes_within_three_cells(self):
+        simulation = corridor(50, [26], drone=30, exits=[49])
+        person = simulation.evacuees[0]
+        drone = simulation.drones[0]
+        coordinator = GlobalCoordinator(simulation.grid_world)
+        routes = coordinator.plan_initial_routes(simulation.drones)
+        controller = AStarDroneController()
+
+        self.assertEqual(controller.get_actions(simulation, routes), [Action.STAY])
+        simulation.drone_followers = {person: drone}
+        self.assertEqual(controller.get_actions(simulation, routes), [Action.STAY])
+        simulation.step([Action.RIGHT], [Action.STAY])
+        self.assertEqual(controller.get_actions(simulation, routes), [Action.RIGHT])
+
+        simulation.step([Action.STAY], [Action.RIGHT])
+        simulation.drone_followers.clear()
+        controller.reset()
+        self.assertEqual(controller.get_actions(simulation, routes), [Action.RIGHT])
+
+    def test_drone_waits_for_up_to_two_followers_within_six_cells(self):
+        simulation = corridor(50, [2, 23, 25], drone=30, exits=[49])
+        tail, second, front = simulation.evacuees
+        drone = simulation.drones[0]
+        coordinator = GlobalCoordinator(simulation.grid_world)
+        routes = coordinator.plan_initial_routes(simulation.drones)
+        controller = AStarDroneController()
+
+        simulation.drone_followers = {person: drone for person in simulation.evacuees}
+        self.assertEqual(controller.get_actions(simulation, routes), [Action.STAY])
+        simulation.step([Action.STAY, Action.RIGHT, Action.STAY], [Action.STAY])
+        self.assertEqual(second.grid_x, 24)
+        self.assertEqual(controller.get_actions(simulation, routes), [Action.RIGHT])
+
+        simulation.drone_followers = {front: drone}
+        self.assertEqual(controller.get_actions(simulation, routes), [Action.RIGHT])
+        simulation.drone_followers = {tail: drone}
+        self.assertEqual(controller.get_actions(simulation, routes), [Action.STAY])
+        for _ in range(config.drone_max_pacing_wait):
+            simulation.step([Action.STAY] * 3, [Action.STAY])
+        self.assertEqual(controller.get_actions(simulation, routes), [Action.RIGHT])
+
+    def test_drone_measures_six_cells_around_walls(self):
+        grid = Map_Grid(21, 5, CellType.WALL)
+        for x in range(1, 20):
+            grid.set(x, 1, CellType.EMPTY)
+            grid.set(x, 3, CellType.EMPTY)
+        grid.set(19, 2, CellType.EMPTY)
+        grid.set(7, 1, CellType.EVACUEE)
+        grid.set(2, 3, CellType.EVACUEE)
+        grid.set(7, 3, CellType.DRONE)
+        grid.set(20, 3, CellType.EXIT)
+        simulation = Simulation()
+        simulation.grid_world.add_floor_from_map(grid)
+        simulation.prepare()
+        drone = simulation.drones[0]
+        simulation.drone_followers = {person: drone for person in simulation.evacuees}
+        coordinator = GlobalCoordinator(simulation.grid_world)
+        routes = coordinator.plan_initial_routes(simulation.drones)
+
+        self.assertEqual(AStarDroneController().get_actions(simulation, routes), [Action.STAY])
+
     def test_smart_evacuee_wins_conflicts_in_grid_and_route_controller(self):
         simulation = corridor(12, [4], smart_people=[6])
         first, smart = simulation.evacuees

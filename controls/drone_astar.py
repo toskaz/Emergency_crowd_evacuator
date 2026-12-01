@@ -6,14 +6,17 @@ from itertools import count
 import math
 
 from controls.action import Action
-from controls.evacuee_rl import EXIT_REACH
+from controls.evacuee_rl import EXIT_REACH, distances_from
 from controls.global_coordinator import GlobalCoordinator
 from entities.drone import Drone
 from grids.grid_world import ACTION_DIRECTIONS
 from utils.config import (
-    drone_lead_distance,
     drone_lookahead_clusters,
     drone_max_pacing_wait,
+    drone_pacing_min_followers,
+    drone_pacing_radius,
+    drone_startup_join_radius,
+    drone_startup_wait_ticks,
     drone_wall_clearance,
     drone_wall_cost,
 )
@@ -51,7 +54,6 @@ class AStarDroneController:
         self._world = None
         self._topology = None
         self._clearances = {}
-        self._exit_distances = {}
         self.coordinator = None
 
     def invalidate(self, drone=None):
@@ -81,7 +83,6 @@ class AStarDroneController:
         if world is not self._world or topology != self._topology:
             self.invalidate()
             self._clearances.clear()
-            self._exit_distances.clear()
         self._world, self._topology = world, topology
 
     @staticmethod
@@ -187,7 +188,7 @@ class AStarDroneController:
         if policy is not None:
             route = tuple(routes.get(drone, ()))
             self._sync_route(drone, route)
-            waiting = bool(route) and self._should_wait(simulation, drone, route)
+            waiting = bool(route) and self._should_wait(simulation, drone)
             decision = policy(simulation, drone, route, waiting, assigned_only=assigned_only)
             if decision is not None:
                 return decision
@@ -234,7 +235,7 @@ class AStarDroneController:
                     # The movement resolver can advance a queue into cells vacated this tick.
                     path = self._plan(drone, route, cursor, forbidden, static=True)
             if path and len(path) > 1:
-                if policy is None and self._should_wait(simulation, drone, route):
+                if policy is None and self._should_wait(simulation, drone):
                     return Action.STAY, None
                 destination = path[1]
                 if destination[0] != drone.floor_id:
@@ -390,31 +391,7 @@ class AStarDroneController:
                     pending.append((nx, ny))
         return distances
 
-    def _distances_to_exit(self, exit_node):
-        if exit_node not in self._exit_distances:
-            goals = self._cluster_cells(exit_node)
-            distances = {position: 0 for position in goals}
-            pending = deque(sorted(goals))
-            expanded_stairs = set()
-            while pending:
-                current = pending.popleft()
-                floor_id, x, y = current
-                candidates = [(floor_id, x + dx, y + dy) for _, (dx, dy) in MOVES
-                              if self._world.can_move_to(x + dx, y + dy, floor_id)]
-                stair_node = self._world.stair_cluster_at(floor_id, x, y)
-                if stair_node is not None and stair_node not in expanded_stairs:
-                    expanded_stairs.add(stair_node)
-                    stair = self._world._get_stair_cluster(stair_node)
-                    if stair.linked_to is not None:
-                        candidates.extend(sorted(self._cluster_cells(stair.linked_to)))
-                for neighbor in candidates:
-                    if neighbor not in distances:
-                        distances[neighbor] = distances[current] + 1
-                        pending.append(neighbor)
-            self._exit_distances[exit_node] = distances
-        return self._exit_distances[exit_node]
-
-    def _should_wait(self, simulation, drone, route):
+    def _should_wait(self, simulation, drone):
         if not self.pace_evacuees or not isinstance(drone, Drone) or drone.drone_id is None:
             return False
         followers = getattr(simulation, "drone_followers", None)
@@ -422,21 +399,33 @@ class AStarDroneController:
                  if (followers.get(person) is drone if followers is not None else
                      person.assigned_drone_id == drone.drone_id
                      and self._world.floors[person.floor_id].distance_map[person.grid_y][person.grid_x] > EXIT_REACH)]
-        if not group:
+        nearby_cells = distances_from(
+            self._world, *self._position(drone),
+            max_distance=max(drone_pacing_radius, drone_startup_join_radius),
+        ) if group else {}
+        follower_distances = [
+            nearby_cells.get((person.grid_x, person.grid_y), math.inf)
+            for person in group
+            if person.floor_id == drone.floor_id
+            and not person.in_stair_transit
+        ]
+
+        tick = simulation.step_count
+        if drone.startup_wait_pending is None:
+            drone.startup_wait_pending = not group
+        if drone.startup_wait_pending:
+            follower_joined = any(distance <= drone_startup_join_radius for distance in follower_distances)
+            if tick < drone_startup_wait_ticks and not follower_joined:
+                return True
+            drone.startup_wait_pending = False
+
+        nearby = sum(distance <= drone_pacing_radius for distance in follower_distances)
+        if nearby >= min(drone_pacing_min_followers, len(group)):
             self._pacing.pop(drone, None)
             return False
-        distances = self._distances_to_exit(route[-1])
-        drone_distance = distances.get(self._position(drone), math.inf)
-        front_distance = min(distances.get(self._position(person), math.inf) for person in group)
-        if not math.isfinite(drone_distance) or not math.isfinite(front_distance):
+
+        started = self._pacing.setdefault(drone, tick)
+        if tick - started >= drone_max_pacing_wait:
+            self._pacing.pop(drone, None)
             return False
-        gap = front_distance - drone_distance
-        waiting, started = self._pacing.get(drone, (False, simulation.step_count))
-        if waiting and gap <= drone_lead_distance:
-            waiting = False
-        elif not waiting and gap > drone_lead_distance + 2:
-            waiting, started = True, simulation.step_count
-        if waiting and simulation.step_count - started >= drone_max_pacing_wait:
-            waiting = False
-        self._pacing[drone] = waiting, started
-        return waiting
+        return True

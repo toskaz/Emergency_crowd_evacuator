@@ -660,7 +660,7 @@ def step_down(distances, evacuee, candidates=MOVES):
     return best_action
 
 
-def distances_from(world, floor_id, start_x, start_y, *, walker=None):
+def distances_from(world, floor_id, start_x, start_y, *, walker=None, max_distance=PATH_SEARCH_LIMIT):
     distances = {(start_x, start_y): 0}
     queue = deque([(start_x, start_y)])
     occupancy = world.floors[floor_id].evacuee_occupancy_grid
@@ -670,7 +670,7 @@ def distances_from(world, floor_id, start_x, start_y, *, walker=None):
         x, y = queue.popleft()
         if (x, y) == walker_cell:
             break
-        if distances[(x, y)] >= PATH_SEARCH_LIMIT:
+        if distances[(x, y)] >= max_distance:
             continue
         for move in MOVES[1:]:
             dx, dy = ACTION_DIRECTIONS[move]
