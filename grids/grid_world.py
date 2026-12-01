@@ -5,10 +5,16 @@ from controls.action import Action
 from controls.drone_assignment import calculate_drone_assignments
 from graph_approach.navigation_graphx import NavigationGraphx
 from grids.cluster import ClusterType, StairCluster
+from grids.cluster_grid import ClusterGrid
 from grids.floor import Floor
 from grids.grid import Grid
 from grids.map_grid import Map_Grid
+<<<<<<< HEAD
 from map.cell import CellType, EVACUEE_CELLS
+=======
+from grids.sparse_grid import SparseGrid
+from map.cell import CellType
+>>>>>>> feat/infinite-editor-grid
 
 
 logger = logging.getLogger(__name__)
@@ -38,14 +44,21 @@ class Grid_World:
         self.drone_ids = {}
         self.door_flow = None
         self.flow_forecast = None
+        self.is_compiled_for_simulation = True
         if self.floors:
             self.rebuild_map_data()
 
     def add_floor_from_map(self, map_grid, floor_height_m=3.0):
         floor_id = len(self.floors)
+        is_sparse = getattr(map_grid, "is_sparse", False)
+        if floor_id == 0 and is_sparse:
+            self.is_compiled_for_simulation = False
         self.floors[floor_id] = Floor(floor_id, map_grid, floor_height_m=floor_height_m)
         self.active_floor_id = floor_id if floor_id == 0 else self.active_floor_id
-        self.rebuild_map_data()
+        if self.is_compiled_for_simulation:
+            self.rebuild_map_data()
+        else:
+            self.rebuild_editor_clusters([floor_id])
 
     def delete_floor(self, deleted_floor_id):
         if len(self.floors) <= 1 or deleted_floor_id not in self.floors:
@@ -100,41 +113,78 @@ class Grid_World:
 
     def to_dict(self):
         floors = []
+        compiled_floors = {}
         for floor_id, floor in self.floors.items():
+            compiled_grid, origin = floor.editor_grid.compile_to_map_grid(
+                padding=2, fallback_size=(10, 10)
+            )
+            compiled_floors[floor_id] = (compiled_grid, origin)
             cells = [
-                [int(floor.map_grid.get(x, y)) for x in range(floor.map_grid.width)]
-                for y in range(floor.map_grid.height)
+                [int(compiled_grid.get(x, y)) for x in range(compiled_grid.width)]
+                for y in range(compiled_grid.height)
             ]
             floor_entry = {
                 "floor_id": floor_id,
-                "width": floor.map_grid.width,
-                "height": floor.map_grid.height,
+                "width": compiled_grid.width,
+                "height": compiled_grid.height,
+                "origin": [origin[0], origin[1]],
                 "cell_size_m": floor.cell_size_m,
                 "floor_height_m": floor.floor_height_m,
                 "cells": cells,
+                "sparse_cells": floor.editor_grid.to_sparse_dict(),
             }
             if floor.plan_reference:
-                floor_entry["plan_reference"] = floor.plan_reference
+                plan_ref = dict(floor.plan_reference)
+                if getattr(floor, "plan_origin", None) is not None:
+                    plan_ref["plan_origin"] = list(floor.plan_origin)
+                if getattr(floor, "plan_grid_size", None) is not None:
+                    plan_ref["plan_grid_size"] = list(floor.plan_grid_size)
+                floor_entry["plan_reference"] = plan_ref
             floors.append(floor_entry)
 
+        editor_links = self._snapshot_stair_links_by_cells(
+            use_crop_origin=self.is_compiled_for_simulation
+        )
+        temp_cluster_grids = {
+            fid: ClusterGrid(compiled_grid)
+            for fid, (compiled_grid, _) in compiled_floors.items()
+        }
+
         stair_links = []
-        seen_links = set()
-        for floor_id, floor in self.floors.items():
-            for cluster_id, cluster in enumerate(floor.cluster_grid.clusters):
-                if not isinstance(cluster, StairCluster) or cluster.linked_to is None:
-                    continue
-                source_node = (floor_id, cluster_id)
-                target_node = cluster.linked_to
-                pair = (min(source_node, target_node), max(source_node, target_node))
-                if pair in seen_links:
-                    continue
-                seen_links.add(pair)
-                stair_links.append([list(source_node), list(target_node)])
+        stair_link_cells = []
+        for (fa, ed_cells_a), (fb, ed_cells_b) in editor_links:
+            stair_link_cells.append([
+                [fa, sorted([list(c) for c in ed_cells_a])],
+                [fb, sorted([list(c) for c in ed_cells_b])],
+            ])
+            ox_a, oy_a = compiled_floors[fa][1]
+            ox_b, oy_b = compiled_floors[fb][1]
+            shifted_a = {(x - ox_a, y - oy_a) for x, y in ed_cells_a}
+            shifted_b = {(x - ox_b, y - oy_b) for x, y in ed_cells_b}
+            cid_a = next(
+                (
+                    cid
+                    for cid, c in enumerate(temp_cluster_grids[fa].clusters)
+                    if isinstance(c, StairCluster) and shifted_a.intersection(c.cells)
+                ),
+                None,
+            )
+            cid_b = next(
+                (
+                    cid
+                    for cid, c in enumerate(temp_cluster_grids[fb].clusters)
+                    if isinstance(c, StairCluster) and shifted_b.intersection(c.cells)
+                ),
+                None,
+            )
+            if cid_a is not None and cid_b is not None:
+                stair_links.append([[fa, cid_a], [fb, cid_b]])
 
         return {
             "same_height_for_all": self.same_height_for_all,
             "floors": floors,
             "stair_links": stair_links,
+            "stair_link_cells": stair_link_cells,
         }
 
     def from_dict(self, data):
@@ -147,39 +197,97 @@ class Grid_World:
         self.changed_floor_ids = set()
         self.navigation_graph = None
         self.drone_ids = {}
+        self.is_compiled_for_simulation = False
 
+        loaded_origins = {}
         for floor_data in data["floors"]:
             floor_id = floor_data["floor_id"]
             width = floor_data["width"]
             height = floor_data["height"]
-            map_grid = Map_Grid(width, height, CellType.EMPTY)
-            map_grid.cell_size_m = floor_data["cell_size_m"]
-            map_grid.plan_reference = floor_data.get("plan_reference")
-            for y, row in enumerate(floor_data["cells"]):
-                for x, cell_value in enumerate(row):
-                    map_grid.set(x, y, CellType(cell_value))
-            floor = Floor(floor_id, map_grid, floor_height_m=floor_data["floor_height_m"])
+            plan_ref = floor_data.get("plan_reference")
+
+            if "sparse_cells" in floor_data:
+                sparse_grid = SparseGrid.from_sparse_dict(floor_data["sparse_cells"])
+                raw_origin = floor_data.get("origin", [0, 0])
+                ox, oy = int(raw_origin[0]), int(raw_origin[1])
+            else:
+                if "origin" in floor_data:
+                    ox, oy = int(floor_data["origin"][0]), int(floor_data["origin"][1])
+                else:
+                    ox, oy = -(width // 2), -(height // 2)
+                sparse_grid = SparseGrid(CellType.EMPTY)
+                for y, row in enumerate(floor_data["cells"]):
+                    for x, cell_value in enumerate(row):
+                        val = CellType(cell_value)
+                        if val != CellType.EMPTY:
+                            sparse_grid.set(x + ox, y + oy, val)
+
+            loaded_origins[floor_id] = (ox, oy)
+            sparse_grid.cell_size_m = floor_data["cell_size_m"]
+            sparse_grid.plan_reference = plan_ref
+            if isinstance(plan_ref, dict) and "plan_origin" in plan_ref:
+                po = plan_ref["plan_origin"]
+                sparse_grid.plan_origin = (int(po[0]), int(po[1]))
+            else:
+                sparse_grid.plan_origin = (ox, oy)
+            if isinstance(plan_ref, dict) and "plan_grid_size" in plan_ref:
+                ps = plan_ref["plan_grid_size"]
+                sparse_grid.plan_grid_size = (int(ps[0]), int(ps[1]))
+            else:
+                sparse_grid.plan_grid_size = (width, height)
+
+            floor = Floor(floor_id, sparse_grid, floor_height_m=floor_data["floor_height_m"])
             self.floors[floor_id] = floor
 
         if self.floors:
             self.active_floor_id = 0
 
-        self.rebuild_map_data()
+        self.rebuild_editor_clusters()
 
-        for source_list, target_list in data["stair_links"]:
-            source_node = tuple(source_list)
-            target_node = tuple(target_list)
-            source_cluster = self._get_stair_cluster(source_node)
-            target_cluster = self._get_stair_cluster(target_node)
-            if source_cluster is not None and target_cluster is not None:
-                source_cluster.linked_to = target_node
-                target_cluster.linked_to = source_node
+        if "stair_link_cells" in data:
+            editor_links = [
+                (
+                    (int(fa), frozenset((int(c[0]), int(c[1])) for c in cells_a)),
+                    (int(fb), frozenset((int(c[0]), int(c[1])) for c in cells_b)),
+                )
+                for (fa, cells_a), (fb, cells_b) in data["stair_link_cells"]
+            ]
+            self._restore_stair_links_from_editor_cells(editor_links, use_crop_origin=False)
+        elif data.get("stair_links"):
+            temp_cluster_grids = {}
+            for floor_data in data["floors"]:
+                fid = floor_data["floor_id"]
+                w, h = floor_data["width"], floor_data["height"]
+                mg = Map_Grid(w, h, CellType.EMPTY)
+                for y, row in enumerate(floor_data["cells"]):
+                    for x, cell_value in enumerate(row):
+                        mg.set(x, y, CellType(cell_value))
+                temp_cluster_grids[fid] = ClusterGrid(mg)
 
-        self.rebuild_navigation()
+            editor_links = []
+            for source_list, target_list in data["stair_links"]:
+                fa, ca = int(source_list[0]), int(source_list[1])
+                fb, cb = int(target_list[0]), int(target_list[1])
+                cg_a = temp_cluster_grids.get(fa)
+                cg_b = temp_cluster_grids.get(fb)
+                if cg_a is None or cg_b is None:
+                    continue
+                if not (0 <= ca < len(cg_a.clusters)) or not (0 <= cb < len(cg_b.clusters)):
+                    continue
+                ox_a, oy_a = loaded_origins.get(fa, (0, 0))
+                ox_b, oy_b = loaded_origins.get(fb, (0, 0))
+                cells_a = frozenset((x + ox_a, y + oy_a) for x, y in cg_a.clusters[ca].cells)
+                cells_b = frozenset((x + ox_b, y + oy_b) for x, y in cg_b.clusters[cb].cells)
+                editor_links.append(((fa, cells_a), (fb, cells_b)))
+            self._restore_stair_links_from_editor_cells(editor_links, use_crop_origin=False)
 
     @property
     def active_floor(self):
         return self.floors[self.active_floor_id]
+
+    @property
+    def active_editor_grid(self):
+        return self.active_floor.editor_grid
 
     @property
     def map_grid(self):
@@ -229,6 +337,160 @@ class Grid_World:
                 floor_id + 1,
             )
         return True
+
+    def rebuild_editor_clusters(self, floor_ids=None):
+        floors_to_rebuild = set(self.floors if floor_ids is None else floor_ids)
+        stair_links = self._snapshot_stair_links()
+        old_stair_clusters = self._snapshot_stair_clusters(floors_to_rebuild)
+        pending_stair_endpoint = self.pending_stair_endpoint
+
+        for floor_id in floors_to_rebuild:
+            self.floors[floor_id].rebuild_editor_clusters()
+
+        stair_successors = self._restore_stair_links(
+            stair_links, old_stair_clusters, floors_to_rebuild
+        )
+        if pending_stair_endpoint is not None:
+            if pending_stair_endpoint[0] in floors_to_rebuild:
+                self.pending_stair_endpoint = stair_successors.get(
+                    pending_stair_endpoint
+                )
+            else:
+                self.pending_stair_endpoint = pending_stair_endpoint
+        self.changed_floor_ids.difference_update(floors_to_rebuild)
+
+    def _snapshot_stair_links_by_cells(self, use_crop_origin=False):
+        links = []
+        for (fa, ca), (fb, cb) in self._snapshot_stair_links():
+            fl_a = self.floors[fa]
+            fl_b = self.floors[fb]
+            ox_a, oy_a = fl_a.crop_origin if use_crop_origin else (0, 0)
+            ox_b, oy_b = fl_b.crop_origin if use_crop_origin else (0, 0)
+            cells_a = frozenset(
+                (x + ox_a, y + oy_a)
+                for x, y in fl_a.cluster_grid.clusters[ca].cells
+            )
+            cells_b = frozenset(
+                (x + ox_b, y + oy_b)
+                for x, y in fl_b.cluster_grid.clusters[cb].cells
+            )
+            links.append(((fa, cells_a), (fb, cells_b)))
+        return links
+
+    def _restore_stair_links_from_editor_cells(self, editor_links, use_crop_origin=False):
+        for (fa, ed_cells_a), (fb, ed_cells_b) in editor_links:
+            fl_a = self.floors.get(fa)
+            fl_b = self.floors.get(fb)
+            if fl_a is None or fl_b is None:
+                continue
+            ox_a, oy_a = fl_a.crop_origin if use_crop_origin else (0, 0)
+            ox_b, oy_b = fl_b.crop_origin if use_crop_origin else (0, 0)
+            target_a = {(x - ox_a, y - oy_a) for x, y in ed_cells_a}
+            target_b = {(x - ox_b, y - oy_b) for x, y in ed_cells_b}
+
+            cid_a = next(
+                (
+                    cid
+                    for cid, c in enumerate(fl_a.cluster_grid.clusters)
+                    if isinstance(c, StairCluster) and target_a.intersection(c.cells)
+                ),
+                None,
+            )
+            cid_b = next(
+                (
+                    cid
+                    for cid, c in enumerate(fl_b.cluster_grid.clusters)
+                    if isinstance(c, StairCluster) and target_b.intersection(c.cells)
+                ),
+                None,
+            )
+            if cid_a is None or cid_b is None or fa == fb:
+                continue
+            fl_a.cluster_grid.clusters[cid_a].linked_to = (fb, cid_b)
+            fl_b.cluster_grid.clusters[cid_b].linked_to = (fa, cid_a)
+
+    def _snapshot_pending_stair_cells(self, use_crop_origin=False):
+        if self.pending_stair_endpoint is None:
+            return None
+        pf, pc = self.pending_stair_endpoint
+        fl = self.floors.get(pf)
+        if fl is None or not (0 <= pc < len(fl.cluster_grid.clusters)):
+            return None
+        ox, oy = fl.crop_origin if use_crop_origin else (0, 0)
+        return pf, frozenset(
+            (x + ox, y + oy) for x, y in fl.cluster_grid.clusters[pc].cells
+        )
+
+    def _restore_pending_stair_from_cells(self, pending_cells, use_crop_origin=False):
+        if pending_cells is None:
+            self.pending_stair_endpoint = None
+            return
+        pf, ed_cells = pending_cells
+        fl = self.floors.get(pf)
+        if fl is None:
+            self.pending_stair_endpoint = None
+            return
+        ox, oy = fl.crop_origin if use_crop_origin else (0, 0)
+        target = {(x - ox, y - oy) for x, y in ed_cells}
+        cid = next(
+            (
+                idx
+                for idx, c in enumerate(fl.cluster_grid.clusters)
+                if isinstance(c, StairCluster) and target.intersection(c.cells)
+            ),
+            None,
+        )
+        self.pending_stair_endpoint = (pf, cid) if cid is not None else None
+
+    def compile_for_simulation(self, padding=2, fallback_size=(10, 10)):
+        """Compile each floor's sparse editor grid into a 2-cell-padded simulation Map_Grid."""
+        if self.is_compiled_for_simulation:
+            return {fid: fl.crop_origin for fid, fl in self.floors.items()}
+
+        editor_links = self._snapshot_stair_links_by_cells(use_crop_origin=False)
+        pending_cells = self._snapshot_pending_stair_cells(use_crop_origin=False)
+
+        origins = {}
+        for floor_id, floor in self.floors.items():
+            ox, oy = floor.compile_from_editor(
+                padding=padding, fallback_size=fallback_size
+            )
+            origins[floor_id] = (ox, oy)
+            if floor.view_camera_offset_x is not None:
+                d_size = floor.view_drawing_size or 8
+                floor.view_camera_offset_x += ox * d_size
+                floor.view_camera_offset_y += oy * d_size
+
+        self._restore_stair_links_from_editor_cells(editor_links, use_crop_origin=True)
+        self._restore_pending_stair_from_cells(pending_cells, use_crop_origin=True)
+
+        self.navigation_graph = NavigationGraphx(self.floors)
+        self.build_distance_maps()
+        self.build_drone_assignments()
+        self.changed_floor_ids.clear()
+        self.is_compiled_for_simulation = True
+        return origins
+
+    def restore_editor_state(self):
+        """Restore uncropped infinite editor grids and original coordinates from simulation."""
+        if not self.is_compiled_for_simulation:
+            return
+
+        editor_links = self._snapshot_stair_links_by_cells(use_crop_origin=True)
+        pending_cells = self._snapshot_pending_stair_cells(use_crop_origin=True)
+
+        for floor in self.floors.values():
+            ox, oy = floor.crop_origin
+            if floor.view_camera_offset_x is not None:
+                d_size = floor.view_drawing_size or 8
+                floor.view_camera_offset_x -= ox * d_size
+                floor.view_camera_offset_y -= oy * d_size
+            floor.restore_to_editor()
+
+        self._restore_stair_links_from_editor_cells(editor_links, use_crop_origin=False)
+        self._restore_pending_stair_from_cells(pending_cells, use_crop_origin=False)
+        self.changed_floor_ids.clear()
+        self.is_compiled_for_simulation = False
 
     def rebuild_map_data(self, floor_ids=None):
         floors_to_rebuild = set(self.floors if floor_ids is None else floor_ids)
@@ -590,6 +852,8 @@ class Grid_World:
         return "E"
 
     def rebuild_navigation(self):
+        if not self.is_compiled_for_simulation:
+            return
         self.navigation_graph = NavigationGraphx(self.floors)
         self.build_distance_maps()
         self.build_drone_assignments()
@@ -748,7 +1012,17 @@ class Grid_World:
     def _get_floor(self, floor_id=None):
         return self.floors[self.active_floor_id if floor_id is None else floor_id]
 
+    def set_editor_cell(self, floor_id, x, y, cell_type):
+        floor = self.floors[floor_id]
+        if floor.editor_grid.get(x, y) == cell_type:
+            return False
+        floor.editor_grid.set(x, y, cell_type)
+        self.changed_floor_ids.add(floor_id)
+        return True
+
     def set_map_cell(self, floor_id, x, y, cell_type):
+        if not self.is_compiled_for_simulation:
+            return self.set_editor_cell(floor_id, x, y, cell_type)
         floor = self.floors[floor_id]
         if floor.map_grid.get(x, y) == cell_type:
             return False
@@ -759,6 +1033,9 @@ class Grid_World:
     def rebuild_changed_map_data(self):
         if not self.changed_floor_ids:
             return False
+        if not self.is_compiled_for_simulation:
+            self.rebuild_editor_clusters(self.changed_floor_ids)
+            return True
         self.rebuild_map_data(self.changed_floor_ids)
         return True
 
@@ -777,6 +1054,13 @@ class Grid_World:
         if floor_id not in self.floors:
             return
         floor = self.floors[floor_id]
+        to_clear = [
+            (x, y)
+            for x, y, val in floor.editor_grid.iter_cells()
+            if val in (CellType.EVACUEE, CellType.DRONE)
+        ]
+        for x, y in to_clear:
+            floor.editor_grid.set(x, y, CellType.EMPTY)
         for y in range(floor.map_grid.height):
             for x in range(floor.map_grid.width):
                 if floor.map_grid.get(x, y) in (*EVACUEE_CELLS, CellType.DRONE):
@@ -788,7 +1072,7 @@ class Grid_World:
             simulation.drones[:] = [d for d in simulation.drones if getattr(d, "floor_id", 0) != floor_id]
         self.changed_floor_ids.add(floor_id)
         self.rebuild_changed_map_data()
-        if simulation is not None:
+        if simulation is not None and self.is_compiled_for_simulation:
             self.rebuild_simulation_grid(simulation.evacuees, simulation.drones)
 
     def rebuild_simulation_grid(self, evacuees=(), drones=()):

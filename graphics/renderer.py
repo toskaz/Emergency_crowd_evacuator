@@ -1,4 +1,5 @@
 from map.cell import CellType
+import math
 import os
 from graphics.colors import Color, assignment_color
 import pygame
@@ -76,7 +77,119 @@ TOOL_COLORS = {
 }
 
 
+_OVERLAY_SCALE_CACHE = {}
+
+
+def _get_scaled_overlay(plan_overlay_surface, target_w, target_h):
+    if plan_overlay_surface.get_size() == (target_w, target_h):
+        return plan_overlay_surface
+    key = (id(plan_overlay_surface), target_w, target_h)
+    cached = _OVERLAY_SCALE_CACHE.get(key)
+    if cached is not None and cached[0] is plan_overlay_surface:
+        return cached[1]
+    scaled = pygame.transform.smoothscale(plan_overlay_surface, (target_w, target_h))
+    if len(_OVERLAY_SCALE_CACHE) > 8:
+        _OVERLAY_SCALE_CACHE.clear()
+    _OVERLAY_SCALE_CACHE[key] = (plan_overlay_surface, scaled)
+    return scaled
+
+
+def _draw_cell(screen, x, y, value, d_size):
+    pos_x, pos_y = grid_to_pixel(x, y)
+    color = CELL_COLORS.get(value, Color.EMPTY.value)
+
+    if value not in (CellType.EVACUEE, CellType.DRONE):
+        pygame.draw.rect(
+            screen,
+            color,
+            (pos_x, pos_y, d_size, d_size),
+        )
+
+    if value == CellType.DRONE:
+        cx, cy = grid_to_pixel_center(x, y)
+        icon = get_entity_icon("agentIcon.svg", d_size)
+        if icon is not None:
+            screen.blit(icon, icon.get_rect(center=(cx, cy)))
+        else:
+            radius = max(2, d_size // 2)
+            pygame.draw.circle(screen, Color.DRONE.value, (cx, cy), radius)
+    elif value == CellType.EVACUEE:
+        cx, cy = grid_to_pixel_center(x, y)
+        icon = get_entity_icon("evacueeIcon.svg", d_size)
+        if icon is not None:
+            screen.blit(icon, icon.get_rect(center=(cx, cy)))
+        else:
+            radius = max(2, d_size // 2)
+            pygame.draw.circle(screen, Color.EVACUEE.value, (cx, cy), radius)
+
+
+def draw_infinite_map(
+    screen,
+    sparse_grid,
+    show_grid,
+    plan_overlay_surface=None,
+    plan_origin=(0, 0),
+    plan_grid_size=(0, 0),
+):
+    clip = screen.get_clip()
+    if clip.width <= 0 or clip.height <= 0:
+        clip = screen.get_rect()
+
+    screen.fill(Color.EMPTY.value, clip)
+
+    d_size = max(1, config.drawing_size)
+    cam_x = getattr(config, "camera_offset_x", 0)
+    cam_y = getattr(config, "camera_offset_y", 0)
+
+    if plan_overlay_surface is not None and plan_grid_size[0] > 0 and plan_grid_size[1] > 0:
+        ox, oy = plan_origin
+        pw, ph = plan_grid_size
+        px0, py0 = grid_to_pixel(ox, oy)
+        target_w = max(1, pw * d_size)
+        target_h = max(1, ph * d_size)
+        scaled = _get_scaled_overlay(plan_overlay_surface, target_w, target_h)
+        scaled.set_alpha(72)
+        screen.blit(scaled, (px0, py0))
+
+    vis_min_x = math.floor((clip.left - cam_x) / d_size) - 1
+    vis_max_x = math.ceil((clip.right - cam_x) / d_size) + 1
+    vis_min_y = math.floor((clip.top - cam_y) / d_size) - 1
+    vis_max_y = math.ceil((clip.bottom - cam_y) / d_size) + 1
+
+    for x, y, value in sparse_grid.iter_cells():
+        if value is None or value == CellType.EMPTY:
+            continue
+        if vis_min_x <= x <= vis_max_x and vis_min_y <= y <= vis_max_y:
+            _draw_cell(screen, x, y, value, d_size)
+
+    if show_grid:
+        step = 1 if d_size >= 4 else 5
+        start_gx = (math.floor((clip.left - cam_x) / d_size) // step) * step
+        end_gx = math.ceil((clip.right - cam_x) / d_size)
+        start_gy = (math.floor((clip.top - cam_y) / d_size) // step) * step
+        end_gy = math.ceil((clip.bottom - cam_y) / d_size)
+
+        for gx in range(start_gx, end_gx + 1, step):
+            lx = gx * d_size + cam_x
+            if clip.left <= lx <= clip.right:
+                pygame.draw.line(screen, Color.GRID.value, (lx, clip.top), (lx, clip.bottom), 1)
+        for gy in range(start_gy, end_gy + 1, step):
+            ly = gy * d_size + cam_y
+            if clip.top <= ly <= clip.bottom:
+                pygame.draw.line(screen, Color.GRID.value, (clip.left, ly), (clip.right, ly), 1)
+
+        axis_color = (188, 194, 204)
+        if clip.left <= cam_x <= clip.right:
+            pygame.draw.line(screen, axis_color, (cam_x, clip.top), (cam_x, clip.bottom), 1)
+        if clip.top <= cam_y <= clip.bottom:
+            pygame.draw.line(screen, axis_color, (clip.left, cam_y), (clip.right, cam_y), 1)
+
+
 def draw_map(screen, grid, show_grid, plan_overlay_surface=None):
+    if getattr(grid, "is_sparse", False):
+        draw_infinite_map(screen, grid, show_grid, plan_overlay_surface=plan_overlay_surface)
+        return
+
     screen.fill(Color.BACKGROUND.value)
 
     d_size = config.drawing_size
@@ -87,10 +200,7 @@ def draw_map(screen, grid, show_grid, plan_overlay_surface=None):
     if plan_overlay_surface is not None:
         target_w = max(1, grid.width * d_size)
         target_h = max(1, grid.height * d_size)
-        if plan_overlay_surface.get_size() != (target_w, target_h):
-            scaled = pygame.transform.smoothscale(plan_overlay_surface, (target_w, target_h))
-        else:
-            scaled = plan_overlay_surface
+        scaled = _get_scaled_overlay(plan_overlay_surface, target_w, target_h)
         scaled.set_alpha(72)
         screen.blit(scaled, (px0, py0))
 
@@ -99,26 +209,7 @@ def draw_map(screen, grid, show_grid, plan_overlay_surface=None):
             value = grid.get(x, y)
             if value == CellType.EMPTY:
                 continue
-
-            pos_x, pos_y = grid_to_pixel(x, y)
-            color = CELL_COLORS.get(value, Color.EMPTY.value)
-
-            marker_color = ENTITY_COLORS.get(value)
-            if marker_color is None:
-                pygame.draw.rect(
-                    screen,
-                    color,
-                    (pos_x, pos_y, d_size, d_size)
-                )
-
-            else:
-                cx, cy = grid_to_pixel_center(x, y)
-                icon = get_cell_icon(value, d_size)
-                if icon is not None:
-                    screen.blit(icon, icon.get_rect(center=(cx, cy)))
-                else:
-                    radius = max(2, d_size // 2)
-                    pygame.draw.circle(screen, marker_color, (cx, cy), radius)
+            _draw_cell(screen, x, y, value, d_size)
     if show_grid:
         end_x = px0 + grid.width * d_size
         end_y = py0 + grid.height * d_size

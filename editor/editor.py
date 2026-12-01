@@ -3,6 +3,12 @@ from editor.tool import Tool
 from grids.coordinates import pixel_to_grid
 from map.cell import CellType, EVACUEE_CELLS
 
+def _target_grid(world):
+    if not getattr(world, "is_compiled_for_simulation", True):
+        return world.active_editor_grid
+    return world.map_grid
+
+
 def handle_map_editor(simulation, mouse_pos, button, selected_tool):
     if simulation.started:
         return
@@ -12,7 +18,7 @@ def handle_map_editor(simulation, mouse_pos, button, selected_tool):
     grid_x, grid_y = pixel_to_grid(pos_x, pos_y)
 
     world = simulation.grid_world
-    if not world.map_grid.in_bounds(grid_x, grid_y):
+    if not _target_grid(world).in_bounds(grid_x, grid_y):
         return
 
     if button == 1:
@@ -43,7 +49,7 @@ def place(simulation, grid_x, grid_y, selected_tool):
     else:
         return
 
-    current = world.map_grid.get(grid_x, grid_y)
+    current = _target_grid(world).get(grid_x, grid_y)
     if current is not None and current != CellType.EMPTY and current != cell_type:
         is_wall_on_exit = (cell_type == CellType.WALL and current == CellType.EXIT)
         is_exit_on_wall = (cell_type == CellType.EXIT and current == CellType.WALL)
@@ -60,7 +66,7 @@ def place(simulation, grid_x, grid_y, selected_tool):
 
 def erase(simulation, grid_x, grid_y):
     world = simulation.grid_world
-    current = world.map_grid.get(grid_x, grid_y)
+    current = _target_grid(world).get(grid_x, grid_y)
     world.set_map_cell(world.active_floor_id, grid_x, grid_y, CellType.EMPTY)
     if current in (CellType.EXIT, CellType.STAIRS):
         world.rebuild_changed_map_data()

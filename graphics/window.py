@@ -5,6 +5,7 @@ from graphics.fonts import get_font
 from grids.cluster import ClusterType
 from graphics.renderer import (
     draw_map,
+    draw_infinite_map,
     draw_ui,
     draw_navigation,
     draw_clusters,
@@ -49,7 +50,7 @@ class Window:
     def draw_editor(self, context, selected_tool, key_bindings):
         self._draw_view(
             context,
-            context.simulation.grid_world.map_grid,
+            context.simulation.grid_world.active_editor_grid,
             key_bindings,
             selected_tool,
         )
@@ -125,15 +126,29 @@ class Window:
 
     def _draw_grid(self, context, grid):
         overlay_surf = None
+        active_floor = None
+        if context.simulation and context.simulation.grid_world:
+            active_floor = context.simulation.grid_world.active_floor
         if (
             getattr(context.state, "name", "") == "editor"
             and getattr(context.view_options, "show_plan_overlay", False)
-            and context.simulation
-            and context.simulation.grid_world
+            and active_floor is not None
         ):
-            active_floor = context.simulation.grid_world.active_floor
             overlay_surf = getattr(active_floor, "reference_surface", None)
-        draw_map(self.screen, grid, context.view_options.show_grid, plan_overlay_surface=overlay_surf)
+
+        if getattr(grid, "is_sparse", False):
+            plan_origin = getattr(active_floor, "plan_origin", (0, 0)) if active_floor else (0, 0)
+            plan_grid_size = getattr(active_floor, "plan_grid_size", (0, 0)) if active_floor else (0, 0)
+            draw_infinite_map(
+                self.screen,
+                grid,
+                context.view_options.show_grid,
+                plan_overlay_surface=overlay_surf,
+                plan_origin=plan_origin,
+                plan_grid_size=plan_grid_size,
+            )
+        else:
+            draw_map(self.screen, grid, context.view_options.show_grid, plan_overlay_surface=overlay_surf)
 
     def _draw_overlays(self, context):
         world = context.simulation.grid_world
