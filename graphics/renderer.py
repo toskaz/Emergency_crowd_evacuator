@@ -96,31 +96,23 @@ def _get_scaled_overlay(plan_overlay_surface, target_w, target_h):
 
 def _draw_cell(screen, x, y, value, d_size):
     pos_x, pos_y = grid_to_pixel(x, y)
-    color = CELL_COLORS.get(value, Color.EMPTY.value)
 
-    if value not in (CellType.EVACUEE, CellType.DRONE):
+    if value not in ENTITY_ICONS:
+        color = CELL_COLORS.get(value, Color.EMPTY.value)
         pygame.draw.rect(
             screen,
             color,
             (pos_x, pos_y, d_size, d_size),
         )
+        return
 
-    if value == CellType.DRONE:
-        cx, cy = grid_to_pixel_center(x, y)
-        icon = get_entity_icon("agentIcon.svg", d_size)
-        if icon is not None:
-            screen.blit(icon, icon.get_rect(center=(cx, cy)))
-        else:
-            radius = max(2, d_size // 2)
-            pygame.draw.circle(screen, Color.DRONE.value, (cx, cy), radius)
-    elif value == CellType.EVACUEE:
-        cx, cy = grid_to_pixel_center(x, y)
-        icon = get_entity_icon("evacueeIcon.svg", d_size)
-        if icon is not None:
-            screen.blit(icon, icon.get_rect(center=(cx, cy)))
-        else:
-            radius = max(2, d_size // 2)
-            pygame.draw.circle(screen, Color.EVACUEE.value, (cx, cy), radius)
+    cx, cy = grid_to_pixel_center(x, y)
+    icon = get_cell_icon(value, d_size)
+    if icon is not None:
+        screen.blit(icon, icon.get_rect(center=(cx, cy)))
+    else:
+        radius = max(2, d_size // 2)
+        pygame.draw.circle(screen, ENTITY_COLORS[value], (cx, cy), radius)
 
 
 def draw_infinite_map(
