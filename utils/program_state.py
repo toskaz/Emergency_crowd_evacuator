@@ -472,6 +472,7 @@ class MainMenuState(ProgramState):
         program.imported_image_path = None
         program.pending_floor_clone = None
         program.view_options.show_plan_overlay = False
+        program.view_options.show_grid = False
         program.drone_routes = {}
         program.link_stairs_mode = False
         if getattr(program, "floor_preview", None) is not None:
@@ -3587,11 +3588,11 @@ class EditorState(ProgramState):
             object_id="#tool_btn_selected" if self.selected_tool == Tool.WALL else "#tool_btn",
             tool_tip_text="Draw walls (Hold Shift + Drag for straight line)",
         )
-        self._btn_eraser = pygame_gui.elements.UIButton(
+        self._btn_exit = pygame_gui.elements.UIButton(
             pygame.Rect(col2_x, tool_y, col_w, tool_h),
-            "Eraser",
+            "Exit",
             manager=program.ui_manager,
-            object_id="#tool_btn_selected" if self.selected_tool == Tool.ERASER else "#tool_btn",
+            object_id="#tool_btn_selected" if self.selected_tool == Tool.EXIT else "#tool_btn",
         )
         self._btn_evacuee = pygame_gui.elements.UIButton(
             pygame.Rect(col1_x, tool_y + row_step, col_w, tool_h),
@@ -3607,20 +3608,14 @@ class EditorState(ProgramState):
             object_id="#tool_btn_selected" if self.selected_tool == Tool.SMART_EVACUEE else "#tool_btn",
             tool_tip_text="Place an evacuee who knows the building layout",
         )
-        self._btn_exit = pygame_gui.elements.UIButton(
-            pygame.Rect(col1_x, tool_y + 2 * row_step, col_w, tool_h),
-            "Exit",
-            manager=program.ui_manager,
-            object_id="#tool_btn_selected" if self.selected_tool == Tool.EXIT else "#tool_btn",
-        )
         self._btn_stairs = pygame_gui.elements.UIButton(
-            pygame.Rect(col2_x, tool_y + 2 * row_step, col_w, tool_h),
+            pygame.Rect(col1_x, tool_y + 2 * row_step, col_w, tool_h),
             "Stairs",
             manager=program.ui_manager,
             object_id="#tool_btn_selected" if self.selected_tool == Tool.STAIRS else "#tool_btn",
         )
         self._btn_drone = pygame_gui.elements.UIButton(
-            pygame.Rect(col1_x, tool_y + 3 * row_step, col_w, tool_h),
+            pygame.Rect(col2_x, tool_y + 2 * row_step, col_w, tool_h),
             "Guide Agent",
             manager=program.ui_manager,
             object_id="#tool_btn_selected" if self.selected_tool == Tool.DRONE else "#tool_btn",
@@ -3631,8 +3626,15 @@ class EditorState(ProgramState):
 
         action_w = 248
         action_h = 30
-        act_y = 296
+        act_y = 272
 
+        self._btn_eraser = pygame_gui.elements.UIButton(
+            pygame.Rect(tool_x, act_y, action_w, action_h),
+            "Eraser",
+            manager=program.ui_manager,
+            object_id="#tool_btn_selected" if self.selected_tool == Tool.ERASER else "#tool_btn",
+        )
+        act_y += 34
         self._btn_random_crowd = pygame_gui.elements.UIButton(
             pygame.Rect(tool_x, act_y, action_w, action_h),
             "Random Crowd",
@@ -3671,7 +3673,7 @@ class EditorState(ProgramState):
             act_y += 34
 
         if world and len(world.floors) > 1:
-            stair_div_y = 438 if world.active_floor_id > 0 else 406
+            stair_div_y = 446 if world.active_floor_id > 0 else 412
             stair_y = stair_div_y + 30
             stair_clusters = world.get_stair_clusters(world.active_floor_id)
             pending = world.pending_stair_endpoint

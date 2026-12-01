@@ -299,13 +299,13 @@ class FloorMiniPreview:
                 for rfid, cid in route:
                     if rfid != self.preview_floor_id or not (0 <= cid < len(clusters)):
                         if len(points) >= 2:
-                            pygame.draw.lines(raw, Color.DRONE.value, False, points, max(1, cell_px // 2))
+                            pygame.draw.lines(raw, (220, 20, 60), False, points, max(1, cell_px // 2))
                         points = []
                         continue
                     cx, cy = clusters[cid].get_centroid()
                     points.append((int(cx * cell_px + cell_px // 2), int(cy * cell_px + cell_px // 2)))
                 if len(points) >= 2:
-                    pygame.draw.lines(raw, Color.DRONE.value, False, points, max(1, cell_px // 2))
+                    pygame.draw.lines(raw, (220, 20, 60), False, points, max(1, cell_px // 2))
 
         show_assign = getattr(view_options, "show_assignments", False)
         dot_r = max(1, int(round(cell_px * 0.35)))
