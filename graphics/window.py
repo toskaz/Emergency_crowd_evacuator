@@ -259,7 +259,7 @@ class Window:
                 mode_label = self.tiny_font.render("Edit Mode", True, (141, 141, 141))
                 screen.blit(mode_label, (screen_w - 16 - mode_label.get_width(), divider_y + 8))
 
-                act_div_y = 266
+                act_div_y = 242
                 pygame.draw.line(screen, (52, 52, 52), (sidebar_x + 16, act_div_y), (screen_w - 16, act_div_y), 1)
                 actions_header = self.tiny_font.render("ACTIONS", True, (181, 181, 181))
                 screen.blit(actions_header, (sidebar_x + 16, act_div_y + 8))
@@ -267,7 +267,7 @@ class Window:
                 world = context.simulation.grid_world if context.simulation else None
                 if world and len(world.floors) > 1:
                     act_floor_id = world.active_floor_id
-                    stair_div_y = 438 if act_floor_id > 0 else 406
+                    stair_div_y = 446 if act_floor_id > 0 else 412
                     pygame.draw.line(screen, (52, 52, 52), (sidebar_x + 16, stair_div_y), (screen_w - 16, stair_div_y), 1)
                     stair_hdr = self.tiny_font.render("STAIR LINKS", True, (181, 181, 181))
                     screen.blit(stair_hdr, (sidebar_x + 16, stair_div_y + 8))

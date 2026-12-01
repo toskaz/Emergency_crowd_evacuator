@@ -640,7 +640,7 @@ def draw_navigation(screen, floors, drone_routes, floor_id):
         for point in points + [None]:
             if point is None:
                 if len(segment) > 1:
-                    pygame.draw.lines(screen, Color.DRONE.value, False, segment, 2)
+                    pygame.draw.lines(screen, (220, 20, 60), False, segment, 2)
                 segment = []
             else:
                 segment.append(point)

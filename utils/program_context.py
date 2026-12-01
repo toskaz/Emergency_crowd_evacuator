@@ -34,7 +34,7 @@ TOP_BAR_HEIGHT = 88
 
 @dataclass
 class ViewOptions:
-    show_grid: bool = True
+    show_grid: bool = False
     show_plan_overlay: bool = False
     show_clusters: bool = True
     show_cluster_connections: bool = True

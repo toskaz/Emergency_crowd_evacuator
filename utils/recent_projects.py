@@ -137,6 +137,34 @@ def record_recent_project(project_path: str | Path, max_items: int = MAX_RECENT_
         logger.warning("Failed to write recent projects index at %s", index_path)
 
 
+def _count_connected_exits(cells):
+    if not isinstance(cells, list):
+        return 0
+    exit_coords = set()
+    for y, row in enumerate(cells):
+        if not isinstance(row, list):
+            continue
+        for x, val in enumerate(row):
+            if val == 2:
+                exit_coords.add((x, y))
+    visited = set()
+    groups = 0
+    for start in exit_coords:
+        if start in visited:
+            continue
+        groups += 1
+        stack = [start]
+        visited.add(start)
+        while stack:
+            cx, cy = stack.pop()
+            for dx, dy in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+                nb = (cx + dx, cy + dy)
+                if nb in exit_coords and nb not in visited:
+                    visited.add(nb)
+                    stack.append(nb)
+    return groups
+
+
 def extract_project_preview(project_path: str | Path) -> dict[str, Any] | None:
     """Read a project .json file and extract lightweight 2D schematic preview data."""
     p = Path(project_path)
@@ -160,14 +188,15 @@ def extract_project_preview(project_path: str | Path) -> dict[str, Any] | None:
         floors_list = []
 
     if not floors_list or not isinstance(floors_list[0], dict):
+        legacy_cells = data.get("cells") if isinstance(data.get("cells"), list) else []
         return {
             "path": str(p),
             "filename": p.name,
             "floor_count": len(floors_list),
             "width": int(data.get("width", 0) or 0),
             "height": int(data.get("height", 0) or 0),
-            "cells": data.get("cells") if isinstance(data.get("cells"), list) else [],
-            "exits": 0,
+            "cells": legacy_cells,
+            "exits": _count_connected_exits(legacy_cells),
             "stairs": 0,
             "evacuees": 0,
         }
@@ -180,16 +209,14 @@ def extract_project_preview(project_path: str | Path) -> dict[str, Any] | None:
     height = int(first_floor.get("height") or len(cells) or 0)
     width = int(first_floor.get("width") or (len(cells[0]) if cells and isinstance(cells[0], list) else 0))
 
-    exits = 0
+    exits = sum(_count_connected_exits(fl.get("cells")) for fl in floors_list if isinstance(fl, dict))
     stairs = 0
     evacuees = 0
     for row in cells:
         if not isinstance(row, list):
             continue
         for val in row:
-            if val == 2:
-                exits += 1
-            elif val == 5:
+            if val == 5:
                 stairs += 1
             elif val == 3:
                 evacuees += 1

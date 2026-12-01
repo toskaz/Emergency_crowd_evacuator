@@ -1104,6 +1104,31 @@ class Grid_World:
         floor = self.floors[getattr(drone, "floor_id", 0)]
         floor.drone_occupancy_grid.set(drone.grid_x, drone.grid_y, None)
 
+    def get_step_duration_s(self):
+        if not self.floors:
+            return 0.5
+        cell_sizes = [
+            getattr(f, "cell_size_m", 0.6)
+            for f in self.floors.values()
+            if getattr(f, "cell_size_m", None) and 0.05 <= getattr(f, "cell_size_m", 0.6) <= 10.0
+        ]
+        cell_m = (sum(cell_sizes) / len(cell_sizes)) if cell_sizes else 0.6
+        return cell_m / 1.2
+
+    def stair_transit_steps(self, floor_id, target_floor_id, entity_type):
+        low_f = min(floor_id, target_floor_id)
+        high_f = max(floor_id, target_floor_id)
+        if high_f > low_f:
+            h = sum(
+                getattr(self.floors.get(f), "floor_height_m", 3.0)
+                for f in range(low_f + 1, high_f + 1)
+            )
+        else:
+            h = 0.0
+        dt = max(0.05 / 1.2, self.get_step_duration_s())
+        stair_time_s = h * (0.75 if entity_type == "drone" else 1.5)
+        return max(1, int(round(stair_time_s / dt)))
+
     def get_desired_moves(self, entities, actions, entity_type):
         proposals = {}
         for entity, action in zip(entities, actions):
@@ -1117,13 +1142,7 @@ class Grid_World:
                     source_cluster = self._get_stair_cluster(source_node)
                     if source_cluster is not None and source_cluster.linked_to is not None:
                         target_floor_id = source_cluster.linked_to[0]
-                        low_f = min(floor_id, target_floor_id)
-                        high_f = max(floor_id, target_floor_id)
-                        if high_f > low_f:
-                            h = sum(getattr(self.floors.get(f), "floor_height_m", 3.0) for f in range(low_f + 1, high_f + 1))
-                        else:
-                            h = 0.0
-                        delay = max(2, int(round(h * 1.5))) if entity_type == "drone" else max(3, int(round(h * 3.0)))
+                        delay = self.stair_transit_steps(floor_id, target_floor_id, entity_type)
                         entity.in_stair_transit = True
                         entity.stair_steps_left = delay
                         entity.stair_target_node = source_cluster.linked_to
