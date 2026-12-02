@@ -362,6 +362,8 @@ class ProgramContext:
     def plan_drone_routes(self):
         if self.coordinator is None or not self.simulation:
             return
+        if not self.simulation.grid_world.is_compiled_for_simulation:
+            return
         if self.rl_evacuee_controller is not None and hasattr(self.rl_evacuee_controller, "path_cache"):
             self.rl_evacuee_controller.path_cache.clear()
         self.drone_routes = self.coordinator.plan_initial_routes(

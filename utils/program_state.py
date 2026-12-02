@@ -4194,17 +4194,7 @@ class EditorState(ProgramState):
             handled = False
             for cid, btn in self._stair_link_buttons.items():
                 if event.ui_element == btn:
-                    if world.pending_stair_endpoint == (world.active_floor_id, cid):
-                        world.pending_stair_endpoint = None
-                        world.stair_link_notice = None
-                        world.stair_link_error = None
-                    else:
-                        world.pending_stair_endpoint = (world.active_floor_id, cid)
-                        s_name = world.get_stair_name(world.active_floor_id, cid)
-                        world.stair_link_notice = f"{s_name} selected. Switch floor and click target stairs!"
-                        world.stair_link_notice_time = time.time()
-                        world.stair_link_error = None
-                    self._rebuild_ui(program)
+                    self._handle_stair_click(program, (world.active_floor_id, cid))
                     handled = True
                     break
             if not handled:
