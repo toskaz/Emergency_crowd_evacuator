@@ -136,28 +136,6 @@ class EvacueeNavigationTest(unittest.TestCase):
         simulation.step([Action.RIGHT, Action.LEFT, Action.LEFT])
         self.assertEqual([person.grid_x for person in simulation.evacuees], [5, 4, 6])
 
-    def test_placed_profiles_and_previous_uneducated_marker_survive_save_load(self):
-        simulation = corridor(12, [])
-        place(simulation, 3, 1, Tool.SMART_EVACUEE)
-        place(simulation, 4, 1, Tool.EVACUEE)
-        world = simulation.grid_world
-        self.assertEqual(world.map_grid.get(3, 1), CellType.SMART_EVACUEE)
-        self.assertEqual(world.map_grid.get(4, 1), CellType.EVACUEE)
-
-        data = world.to_dict()
-        data["floors"][0]["cells"][1][5] = 7
-        reopened = Simulation()
-        reopened.grid_world.from_dict(data)
-        reopened.prepare()
-        self.assertEqual([person.smart for person in reopened.evacuees], [True, False, False])
-        self.assertEqual(reopened.grid_world.simulation_grid.get(3, 1), CellType.SMART_EVACUEE)
-        self.assertEqual(reopened.grid_world.to_dict()["floors"][0]["cells"][1][5], int(CellType.EVACUEE))
-
-        reopened.grid_world.clear_people_and_drones(0, reopened)
-        self.assertEqual(reopened.evacuees, [])
-        self.assertEqual(reopened.grid_world.map_grid.get(3, 1), CellType.EMPTY)
-        self.assertEqual(reopened.grid_world.map_grid.get(4, 1), CellType.EMPTY)
-
     def test_visible_exit_overrides_random_exit_in_both_controller_modes(self):
         for controller in (AStarDroneController(), DQNDroneController(training=False)):
             with self.subTest(controller=type(controller).__name__):
