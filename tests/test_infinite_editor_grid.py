@@ -272,11 +272,66 @@ class EditorSimulationTransitionTest(unittest.TestCase):
         wx, wy = grid_to_pixel(-5, -5)
         self.assertEqual(surf.get_at((wx + 5, wy + 5))[:3], (28, 30, 34))
 
-    def test_program_context_blank_grid_and_state_round_trip(self):
+    def test_link_and_unlink_stairs_in_editor_then_plan_routes(self):
+        import pygame_gui
+
         from utils.program_context import ProgramContext
-        from utils.program_state import EditorState, SimulationPausedState
 
         ctx = ProgramContext()
+
+        def click(button):
+            event = pygame.event.Event(pygame_gui.UI_BUTTON_PRESSED, ui_element=button)
+            ctx.state.handle_ui_event(ctx, event)
+
+        ctx.state._action_new_blank_grid(ctx)
+        self.addCleanup(setattr, ctx.window, "is_open", False)
+        world = ctx.simulation.grid_world
+        world.add_floor_from_map(SparseGrid(CellType.EMPTY))
+        place(ctx.simulation, 0, 0, Tool.STAIRS)
+        place(ctx.simulation, 2, 0, Tool.EXIT)
+        ctx.state.on_floor_changed(ctx)
+        first = world.stair_cluster_at(0, 0, 0)
+        click(ctx.state._stair_link_buttons[first[1]])
+
+        click(ctx.state._floor_tabs[1])
+        place(ctx.simulation, 0, 0, Tool.STAIRS)
+        place(ctx.simulation, 2, 0, Tool.DRONE)
+        ctx.state.on_floor_changed(ctx)
+        second = world.stair_cluster_at(1, 0, 0)
+        px, py = grid_to_pixel(0, 0)
+        ctx.state.handle_mouse(ctx, pygame.event.Event(
+            pygame.MOUSEBUTTONDOWN, button=1, pos=(px + 1, py + 1)
+        ))
+        self.assertEqual(world._get_stair_cluster(first).linked_to, second)
+        self.assertEqual(world._get_stair_cluster(second).linked_to, first)
+
+        click(ctx.state._stair_unlink_buttons[second[1]])
+        self.assertIsNone(world._get_stair_cluster(first).linked_to)
+        self.assertIsNone(world._get_stair_cluster(second).linked_to)
+
+        click(ctx.state._stair_link_buttons[second[1]])
+        click(ctx.state._floor_tabs[0])
+        click(ctx.state._stair_link_buttons[first[1]])
+        self.assertIsNone(world.pending_stair_endpoint)
+        self.assertEqual(world._get_stair_cluster(first).linked_to, second)
+
+        click(ctx.state._nav_sim)
+        self.assertEqual(ctx.state.name, "overview")
+        route = ctx.drone_routes[ctx.simulation.drones[0]]
+        self.assertEqual(route[0][0], 1)
+        self.assertEqual(route[-1][0], 0)
+
+    def test_program_context_blank_grid_and_state_round_trip(self):
+        import pygame_gui
+
+        from utils.program_context import ProgramContext
+
+        ctx = ProgramContext()
+
+        def click(button):
+            event = pygame.event.Event(pygame_gui.UI_BUTTON_PRESSED, ui_element=button)
+            ctx.state.handle_ui_event(ctx, event)
+
         try:
             ctx.state._action_new_blank_grid(ctx)
             self.assertEqual(ctx.state.name, "editor")
@@ -289,14 +344,18 @@ class EditorSimulationTransitionTest(unittest.TestCase):
             place(ctx.simulation, 20, -15, Tool.EVACUEE)
             ctx.state.render(ctx)
 
-            # Transition to simulation via Simulate button
-            ctx.save_active_floor_camera()
-            ctx.simulation.grid_world.compile_for_simulation(padding=2, fallback_size=(10, 10))
-            ctx.update_window_for_active_floor()
-            ctx.simulation.prepare()
-            ctx.plan_drone_routes()
-            ctx.transition_to(SimulationPausedState())
-
+            click(ctx.state._nav_sim)
+            self.assertEqual(ctx.state.name, "overview")
+            self.assertFalse(ctx.simulation.started)
+            self.assertEqual(ctx.state._btn_start.text, "Start")
+            self.assertIsNotNone(ctx.state.drone_policy_dropdown)
+            self.assertIsNotNone(ctx.state._routing_dropdown)
+            self.assertEqual(ctx.state._nav_edit.text, "Edit Map")
+            self.assertIsNone(ctx.state._btn_reset)
+            self.assertIsNone(ctx.state._btn_finish)
+            for key in (pygame.K_m, pygame.K_r, pygame.K_x):
+                ctx.state.handle_key_event(ctx, key)
+                self.assertEqual(ctx.state.name, "overview")
             self.assertTrue(ctx.simulation.grid_world.is_compiled_for_simulation)
             sim_grid = ctx.simulation.grid_world.map_grid
             # minX=-4, maxX=20 -> padded width = 20 - (-4) + 1 + 4 = 29
@@ -304,8 +363,69 @@ class EditorSimulationTransitionTest(unittest.TestCase):
             self.assertEqual((sim_grid.width, sim_grid.height), (29, 20))
             ctx.state.render(ctx)
 
+            click(ctx.state._speed_buttons[2.0])
+            self.assertEqual(ctx.simulation_speed, 2.0)
+            ctx.state.handle_key_event(ctx, pygame.K_SPACE)
+            self.assertEqual(ctx.state.name, "simulation_running")
+            self.assertTrue(ctx.simulation.started)
+            self.assertEqual(ctx.state._btn_pause.text, "Pause")
+            self.assertEqual(ctx.state._nav_edit.text, "Hazards Editor")
+            self.assertFalse(ctx.state._nav_edit.is_enabled)
+            click(ctx.state._nav_edit)
+            ctx.state.handle_key_event(ctx, pygame.K_m)
+            self.assertEqual(ctx.state.name, "simulation_running")
+            ctx.state.render(ctx)
+            ctx.state.update(ctx)
+            step_count = ctx.simulation.step_count
+            self.assertGreater(step_count, 0)
+
+            click(ctx.state._btn_pause)
+            self.assertEqual(ctx.state.name, "simulation_paused")
+            self.assertEqual(ctx.state._btn_resume.text, "Resume")
+            self.assertIsNone(ctx.state.drone_policy_dropdown)
+            self.assertIsNone(ctx.state._routing_dropdown)
+            self.assertEqual(ctx.state._nav_edit.text, "Hazards Editor")
+            self.assertTrue(ctx.state._nav_edit.is_enabled)
+            ctx.state.render(ctx)
+
+            click(ctx.state._nav_edit)
+            self.assertEqual(ctx.state.name, "simulation_editor")
+            self.assertEqual(ctx.state._nav_edit.text, "Hazards Editor")
+            world = ctx.simulation.grid_world
+            hazard_cell = (10, 10)
+            px, py = grid_to_pixel(*hazard_cell)
+            event = pygame.event.Event(pygame.MOUSEBUTTONDOWN, button=1, pos=(px + 1, py + 1))
+            ctx.state.handle_mouse(ctx, event)
+            self.assertTrue(world.temporary_wall_grid.get(*hazard_cell))
+            click(ctx.state._btn_clear_hazards)
+            self.assertFalse(world.temporary_wall_grid.get(*hazard_cell))
+            ctx.state.handle_mouse(ctx, event)
+            ctx.state.render(ctx)
+            click(ctx.state._btn_done)
+            self.assertEqual(ctx.state.name, "simulation_paused")
+            self.assertEqual(ctx.simulation.step_count, step_count)
+            self.assertTrue(world.temporary_wall_grid.get(*hazard_cell))
+
+            click(ctx.state._btn_resume)
+            self.assertEqual(ctx.state.name, "simulation_running")
+            click(ctx.state._btn_reset)
+            self.assertEqual(ctx.state.name, "overview")
+            self.assertFalse(ctx.simulation.started)
+            self.assertEqual(ctx.simulation.step_count, 0)
+            self.assertFalse(world.temporary_wall_grid.get(*hazard_cell))
+
+            click(ctx.state._btn_start)
+            ctx.state.update(ctx)
+            click(ctx.state._btn_finish)
+            self.assertEqual(ctx.state.name, "results")
+            self.assertEqual(ctx.state._btn_new_run.text, "New Run")
+            click(ctx.state._btn_new_run)
+            self.assertEqual(ctx.state.name, "overview")
+            self.assertFalse(ctx.simulation.started)
+
             # Return to editor and verify uncropped coordinates
-            ctx.transition_to(EditorState())
+            click(ctx.state._nav_edit)
+            self.assertEqual(ctx.state.name, "editor")
             self.assertFalse(ctx.simulation.grid_world.is_compiled_for_simulation)
             ed_grid = ctx.simulation.grid_world.active_editor_grid
             self.assertEqual(ed_grid.get(-4, -3), CellType.WALL)
