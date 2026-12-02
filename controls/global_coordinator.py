@@ -107,6 +107,7 @@ class GlobalCoordinator:
             return node[0] == start[0] and (
                 node == start or self._static_graph.has_edge(start, node)
                 or any(can_see(self.world, start[0], person.grid_x, person.grid_y, *cell,
+                               radius=config.evacuee_blockage_vision_radius,
                                see_blockage=True) for cell in cells)
             )
 
@@ -136,9 +137,7 @@ class GlobalCoordinator:
         if keep_committed and remaining and not blocked_route:
             return state.route
 
-        allowed = nx.subgraph_view(
-            self._static_graph, filter_node=lambda node: node == start or node not in state.blocked
-        )
+        allowed = self._evacuee_allowed_graph(start, state)
         if keep_committed:
             route = self._shortest_evacuee_route(allowed, start, [state.exit_node])
             if route:
@@ -178,6 +177,37 @@ class GlobalCoordinator:
             state.exit_node = state.route[-1] if state.route else None
             state.exit_committed = was_committed and bool(state.route)
         return state.route
+
+    def adopt_crowd_exit(self, person, exits):
+        state = self.evacuee_routes.get(person)
+        if state is None or state.exit_committed:
+            return []
+
+        exits = tuple(dict.fromkeys(exits))
+        if not exits:
+            return []
+        start = self.get_agent_cluster(person)
+        if start not in self._static_graph:
+            return []
+        allowed = self._evacuee_allowed_graph(start, state)
+        for exit_node in exits:
+            if exit_node == state.exit_node and start in state.route:
+                route = state.route
+            else:
+                route = self._shortest_evacuee_route(allowed, start, [exit_node])
+            if route:
+                state.exit_node = exit_node
+                state.route = route
+                state.exit_committed = True
+                state.closest_exit = False
+                state.last_request = None
+                return route
+        return []
+
+    def _evacuee_allowed_graph(self, start, state):
+        return nx.subgraph_view(
+            self._static_graph, filter_node=lambda node: node == start or node not in state.blocked
+        )
 
     def has_seen_route_exit(self, person):
         state = self.evacuee_routes.get(person)

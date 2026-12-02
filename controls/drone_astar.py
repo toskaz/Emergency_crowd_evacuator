@@ -8,6 +8,7 @@ import math
 from controls.action import Action
 from controls.evacuee_rl import EXIT_REACH, distances_from
 from controls.global_coordinator import GlobalCoordinator
+from controls.line_of_sight import can_see
 from entities.drone import Drone
 from grids.grid_world import ACTION_DIRECTIONS
 from utils.config import (
@@ -15,8 +16,9 @@ from utils.config import (
     drone_max_pacing_wait,
     drone_pacing_min_followers,
     drone_pacing_radius,
-    drone_startup_join_radius,
+    drone_startup_catchup_ticks,
     drone_startup_wait_ticks,
+    drone_vision_radius,
     drone_wall_clearance,
     drone_wall_cost,
 )
@@ -400,26 +402,32 @@ class AStarDroneController:
                      person.assigned_drone_id == drone.drone_id
                      and self._world.floors[person.floor_id].distance_map[person.grid_y][person.grid_x] > EXIT_REACH)]
         nearby_cells = distances_from(
-            self._world, *self._position(drone),
-            max_distance=max(drone_pacing_radius, drone_startup_join_radius),
+            self._world, *self._position(drone), max_distance=drone_pacing_radius,
         ) if group else {}
-        follower_distances = [
-            nearby_cells.get((person.grid_x, person.grid_y), math.inf)
+        nearby = sum(
+            (person.grid_x, person.grid_y) in nearby_cells
             for person in group
             if person.floor_id == drone.floor_id
             and not person.in_stair_transit
-        ]
+        )
 
         tick = simulation.step_count
-        if drone.startup_wait_pending is None:
-            drone.startup_wait_pending = not group
         if drone.startup_wait_pending:
-            follower_joined = any(distance <= drone_startup_join_radius for distance in follower_distances)
-            if tick < drone_startup_wait_ticks and not follower_joined:
-                return True
+            if not group or nearby < len(group):
+                if drone.startup_catchup_until is None and any(
+                    person.floor_id == drone.floor_id
+                    and not person.in_stair_transit
+                    and can_see(self._world, drone.floor_id, drone.grid_x, drone.grid_y,
+                                person.grid_x, person.grid_y, radius=drone_vision_radius)
+                    for person in group
+                ):
+                    drone.startup_catchup_until = tick + drone_startup_catchup_ticks
+                deadline = drone.startup_catchup_until
+                if tick < (drone_startup_wait_ticks if deadline is None else deadline):
+                    return True
             drone.startup_wait_pending = False
+            return False
 
-        nearby = sum(distance <= drone_pacing_radius for distance in follower_distances)
         if nearby >= min(drone_pacing_min_followers, len(group)):
             self._pacing.pop(drone, None)
             return False

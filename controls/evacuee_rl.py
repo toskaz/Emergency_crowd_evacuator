@@ -1,6 +1,6 @@
 import math
 import random
-from collections import deque
+from collections import Counter, defaultdict, deque
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -12,6 +12,7 @@ from entities.drone import Drone
 from entities.evacuee import Evacuee
 from grids.grid_world import ACTION_DIRECTIONS
 from map.cell import CellType
+from utils.config import evacuee_exit_vision_radius
 
 
 MOVES = [Action.STAY, Action.UP, Action.DOWN, Action.LEFT, Action.RIGHT]
@@ -23,6 +24,7 @@ EXIT_REACH = 10
 PATH_SEARCH_LIMIT = 80
 GUIDE_SEARCH_TICKS = 12
 GROUP_SWITCH_TICKS = 30
+CROWD_FOLLOW_MIN_PEERS = 3
 
 LEARNING_RATE = 0.1
 DISCOUNT = 0.9
@@ -245,8 +247,17 @@ class QLearningFollowController:
                 route = coordinator.evacuee_route(person)
                 if route:
                     navigate_to_exit(person, route)
-        for person in resolve_guidance([person for person in waiting if person not in routes]):
-            navigate_to_exit(person, coordinator.evacuee_route(person))
+        waiting = resolve_guidance([person for person in waiting if person not in routes])
+        independent_routes = {person: coordinator.evacuee_route(person) for person in waiting}
+        headings = (
+            self._crowd_headings(coordinator, independent_routes)
+            if len(independent_routes) > CROWD_FOLLOW_MIN_PEERS else {}
+        )
+        for person, route in independent_routes.items():
+            if len(headings) >= CROWD_FOLLOW_MIN_PEERS:
+                exits = self._crowd_exits(world, person, headings)
+                route = coordinator.adopt_crowd_exit(person, exits) or route
+            navigate_to_exit(person, route)
 
         self._exit_navigators = exit_navigators
         simulation.drone_followers = {
@@ -258,6 +269,43 @@ class QLearningFollowController:
             actions.update(zip(agents, route_actions(routes, agents)))
         self._yield_to_movement(world, actions, visible_leaders)
         return [actions[person] for person in people]
+
+    @staticmethod
+    def _crowd_headings(coordinator, routes):
+        # Snapshot headings before any evacuee switches, so decisions cannot amplify one another.
+        headings = {}
+        for person, route in routes.items():
+            start = coordinator.get_agent_cluster(person)
+            if start not in route:
+                continue
+            next_index = route.index(start) + 1
+            if next_index == len(route):
+                continue
+            floor_id, cluster_id = start
+            next_floor, next_cluster = route[next_index]
+            if floor_id == next_floor:
+                clusters = coordinator.world.floors[floor_id].cluster_grid.clusters
+                x, y = clusters[cluster_id].get_centroid()
+                next_x, next_y = clusters[next_cluster].get_centroid()
+                heading = (next_floor, direction_sector_from_delta(next_x - x, next_y - y))
+            else:
+                heading = (next_floor, next_cluster)
+            headings[person] = (heading, route[-1])
+        return headings
+
+    @staticmethod
+    def _crowd_exits(world, person, headings):
+        groups = defaultdict(list)
+        for peer, (heading, exit_node) in headings.items():
+            if peer is not person and peer.floor_id == person.floor_id and can_see(
+                world, person.floor_id, person.grid_x, person.grid_y, peer.grid_x, peer.grid_y
+            ):
+                groups[heading].append((manhattan(person, peer), exit_node))
+
+        candidates = [group for group in groups.values() if len(group) >= CROWD_FOLLOW_MIN_PEERS]
+        for group in sorted(candidates, key=lambda group: (-len(group), min(distance for distance, _ in group))):
+            votes = Counter(exit_node for _, exit_node in sorted(group, key=lambda member: member[0]))
+            yield from (exit_node for exit_node, _ in votes.most_common())
 
     def _yield_to_movement(self, world, actions, leaders):
         requests = {}
@@ -414,7 +462,8 @@ class QLearningFollowController:
         visible = [
             (x, y)
             for x, y in self.exit_cells[floor_id]
-            if can_see(world, floor_id, evacuee.grid_x, evacuee.grid_y, x, y)
+            if can_see(world, floor_id, evacuee.grid_x, evacuee.grid_y, x, y,
+                       radius=evacuee_exit_vision_radius)
         ]
         if not visible:
             return None
@@ -566,8 +615,10 @@ def manhattan(first, second):
 
 
 def direction_sector(evacuee, leader):
-    dx = leader.grid_x - evacuee.grid_x
-    dy = leader.grid_y - evacuee.grid_y
+    return direction_sector_from_delta(leader.grid_x - evacuee.grid_x, leader.grid_y - evacuee.grid_y)
+
+
+def direction_sector_from_delta(dx, dy):
     if dx == 0 and dy == 0:
         return 0
     angle = math.atan2(dy, dx)

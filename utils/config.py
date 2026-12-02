@@ -10,7 +10,7 @@ navigation_block_size = 4
 drone_pacing_radius = 6
 drone_pacing_min_followers = 2
 drone_startup_wait_ticks = 15
-drone_startup_join_radius = 3
+drone_startup_catchup_ticks = 10
 drone_lookahead_clusters = 2
 drone_wall_clearance = 3
 drone_wall_cost = 2.0
@@ -19,9 +19,10 @@ drone_visible_evacuee_target = 6
 
 cluster_size = 2  # Radius of a normal cluster, giving a 5x5 block.
 
-drone_vision_radius = 8
-evacuee_vision_radius = 10
-evacuee_exit_vision_radius = 15
+drone_vision_radius = 20
+evacuee_vision_radius = 20
+evacuee_exit_vision_radius = 20
+evacuee_blockage_vision_radius = 10
 q_table_path = str(PROJECT_ROOT / "models" / "evacuee_q_table.npy")
 drone_model_path = str(PROJECT_ROOT / "models" / "bestModelDNQNEW.pt")
 
