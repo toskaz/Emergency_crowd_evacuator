@@ -88,7 +88,7 @@ class ProgramContext:
         self.link_stairs_mode = False
         self.same_height_for_all = True
         self.routing_algorithm = "Dijkstra"
-        self.simulation_speed = "1x"
+        self.simulation_speed = 1.0
         self.sim_accumulator = 0.0
         self.time_delta = 0.0
         self.view_options = ViewOptions()
@@ -332,6 +332,23 @@ class ProgramContext:
         self.state.exit(self)
         self.state = state
         self.state.enter(self)
+
+    def reset_simulation_run(self):
+        if self.simulation is None:
+            return
+        self.simulation.grid_world.clear_temporary_walls()
+        self.simulation.prepare()
+        self.drone_routes = {}
+        self.flow_rerouter = None
+        self.simulation_options.action = Action.STAY
+        if self.coordinator is not None:
+            self.coordinator.reset_evacuee_routes()
+        if self.drone_controller is not None:
+            self.drone_controller.reset()
+        if self.rl_evacuee_controller is not None:
+            self.rl_evacuee_controller.reset()
+        self.floor_preview.reset()
+        self.plan_drone_routes()
 
     def reroute_for_door_flow(self):
         if self.coordinator is None or not self.simulation:

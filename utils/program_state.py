@@ -143,6 +143,8 @@ class ProgramState:
     selected_tool = None
     key_bindings = ()
     can_pan = False
+    has_simulation_view = False
+    sidebar_sections = ()
 
     def __init__(self):
         self.title_font = get_font(22, bold=True)
@@ -312,7 +314,7 @@ class ProgramState:
         return preview.handle_mouse_wheel(pygame.mouse.get_pos())
 
     def captures_preview_event(self, program, event):
-        if self.name not in ("simulation_running", "simulation_paused", "simulation_editor"):
+        if not self.has_simulation_view:
             return False
         if event.type == pygame.MOUSEBUTTONDOWN:
             return self._handle_sim_preview_mouse(program, event)
@@ -325,7 +327,7 @@ class ProgramState:
         return False
 
     def render_overlay(self, program):
-        if self.name in ("simulation_running", "simulation_paused", "simulation_editor"):
+        if self.has_simulation_view:
             self._render_sim_floor_preview(program)
 
     def _render_sim_floor_preview(self, program):
@@ -4086,7 +4088,7 @@ class EditorState(ProgramState):
             program.update_window_for_active_floor()
             program.simulation.prepare()
             program.plan_drone_routes()
-            program.transition_to(SimulationPausedState())
+            program.transition_to(OverviewState())
         elif event.ui_element == self._btn_wall:
             self.selected_tool = Tool.WALL
             self._rebuild_ui(program)
@@ -4422,18 +4424,12 @@ class EditorState(ProgramState):
                     stair_y += 32
 
 
-class OverviewState(ProgramState):
-    name = "overview"
-
-    def enter(self, program):
-        program.transition_to(EditorState())
-
-
 class SimulationRunningState(ProgramState):
     name = "simulation_running"
     can_pan = True
     render_options_enabled = True
     floor_switch_enabled = True
+    has_simulation_view = True
 
     def __init__(self):
         super().__init__()
@@ -4442,10 +4438,8 @@ class SimulationRunningState(ProgramState):
         self._menu_btn = None
         self._nav_edit = None
         self._nav_sim = None
-        self._btn_hazard = None
         self._btn_pause = None
         self._btn_reset = None
-        self._btn_start_sim = None
         self._btn_toggle_clusters = None
         self._btn_toggle_connections = None
         self._btn_toggle_routes = None
@@ -4453,7 +4447,6 @@ class SimulationRunningState(ProgramState):
         self._btn_toggle_grid = None
         self._btn_toggle_heatmap = None
         self._btn_finish = None
-        self._routing_dropdown = None
         self._speed_buttons = {}
         self._btn_floor_preview = None
 
@@ -4505,10 +4498,11 @@ class SimulationRunningState(ProgramState):
         tab_item_w = 128
         self._nav_edit = pygame_gui.elements.UIButton(
             pygame.Rect(switcher_x + 2, 9, tab_item_w, 30),
-            "Edit Map",
+            "Hazards Editor",
             manager=program.ui_manager,
             object_id="#nav_item_inactive",
         )
+        self._nav_edit.disable()
         self._nav_sim = pygame_gui.elements.UIButton(
             pygame.Rect(switcher_x + 2 + tab_item_w, 9, tab_item_w, 30),
             "Simulate",
@@ -4525,16 +4519,10 @@ class SimulationRunningState(ProgramState):
         gap = 4
         opts = program.view_options
 
-        self._btn_hazard = pygame_gui.elements.UIButton(
-            pygame.Rect(tool_x, 270, tool_w, 30),
-            "Place Hazards (Pause first)",
-            manager=program.ui_manager,
-            object_id="#tool_btn",
-            tool_tip_text="Pause simulation to place or edit hazards",
-        )
-        self._btn_hazard.disable()
+        playback_y, view_y, speed_y = 270, 376, 494
+        self.sidebar_sections = (("PLAYBACK", playback_y), ("VIEW OPTIONS", view_y), ("SPEED", speed_y))
 
-        y = 338
+        y = view_y
         self._btn_toggle_clusters = pygame_gui.elements.UIButton(
             pygame.Rect(tool_x, y, btn_w_half, 26),
             "Clusters",
@@ -4547,7 +4535,7 @@ class SimulationRunningState(ProgramState):
             manager=program.ui_manager,
             object_id="#tool_btn_selected" if opts.show_cluster_connections else "#tool_btn",
         )
-        y = 368
+        y += 30
         self._btn_toggle_routes = pygame_gui.elements.UIButton(
             pygame.Rect(tool_x, y, btn_w_half, 26),
             "Guide Routes",
@@ -4556,11 +4544,11 @@ class SimulationRunningState(ProgramState):
         )
         self._btn_toggle_assignments = pygame_gui.elements.UIButton(
             pygame.Rect(tool_x + btn_w_half + gap, y, btn_w_half, 26),
-            "Assign",
+            "Assignments",
             manager=program.ui_manager,
             object_id="#tool_btn_selected" if opts.show_assignments else "#tool_btn",
         )
-        y = 398
+        y += 30
         self._btn_toggle_grid = pygame_gui.elements.UIButton(
             pygame.Rect(tool_x, y, btn_w_half, 26),
             "Grid",
@@ -4574,18 +4562,7 @@ class SimulationRunningState(ProgramState):
             object_id="#tool_btn_selected" if getattr(opts, "show_heatmap", False) else "#tool_btn",
         )
 
-        y = 462
-        current_algo = getattr(program, "routing_algorithm", "Dijkstra")
-        algo_options = ["Dijkstra", "A*", "Bidirectional Dijkstra", "BFS"]
-        self._routing_dropdown = pygame_gui.elements.UIDropDownMenu(
-            options_list=algo_options,
-            starting_option=current_algo,
-            relative_rect=pygame.Rect(tool_x, y, tool_w, 32),
-            manager=program.ui_manager,
-            object_id="#dropdown_routing",
-        )
-
-        y = 532
+        y = playback_y
         self._btn_pause = pygame_gui.elements.UIButton(
             pygame.Rect(tool_x, y, btn_w_half, 32),
             "Pause",
@@ -4594,11 +4571,11 @@ class SimulationRunningState(ProgramState):
         )
         self._btn_reset = pygame_gui.elements.UIButton(
             pygame.Rect(tool_x + btn_w_half + gap, y, btn_w_half, 32),
-            "Reset",
+            "Reset Run",
             manager=program.ui_manager,
             object_id="#btn_playback",
         )
-        y = 568
+        y += 36
         self._btn_finish = pygame_gui.elements.UIButton(
             pygame.Rect(tool_x, y, tool_w, 30),
             "Finish Simulation",
@@ -4606,7 +4583,7 @@ class SimulationRunningState(ProgramState):
             object_id="#btn_playback",
         )
 
-        y = 636
+        y = speed_y
         speed_opts = [("1x", 1.0), ("2x", 2.0), ("4x", 4.0), ("8x", 8.0)]
         sp_w = (tool_w - 3 * gap) // 4
         cur_speed = getattr(program, "simulation_speed", 1.0)
@@ -4646,12 +4623,6 @@ class SimulationRunningState(ProgramState):
             return
         if event.ui_element == self._save_btn:
             _save_project(program)
-        elif event.ui_element == self._btn_start_sim:
-            if not program.simulation.started:
-                program.simulation.start()
-            else:
-                program.simulation.paused = False
-                self._rebuild_ui(program)
         elif event.ui_element == self._btn_finish:
             program.transition_to(ResultsState())
         elif event.ui_element == self._menu_btn:
@@ -4659,8 +4630,6 @@ class SimulationRunningState(ProgramState):
             if program.ui_manager:
                 program.ui_manager.set_window_resolution(cur_size)
             program.transition_to(MainMenuState())
-        elif event.ui_element == self._nav_edit:
-            program.transition_to(EditorState())
         elif event.ui_element == self._btn_pause:
             program.transition_to(SimulationPausedState())
         elif event.ui_element == self._btn_toggle_clusters:
@@ -4682,27 +4651,14 @@ class SimulationRunningState(ProgramState):
             program.view_options.show_heatmap = not program.view_options.show_heatmap
             self._rebuild_ui(program)
         elif event.ui_element == self._btn_reset:
-            if program.simulation:
-                program.simulation.grid_world.clear_temporary_walls()
-                program.simulation.prepare()
-                program.drone_routes = {}
-                if program.drone_controller is not None:
-                    program.drone_controller.reset()
-                if program.rl_evacuee_controller is not None:
-                    program.rl_evacuee_controller.reset()
-                if getattr(program, "floor_preview", None) is not None:
-                    program.floor_preview.reset()
-                program.plan_drone_routes()
-            program.transition_to(SimulationPausedState())
+            program.reset_simulation_run()
+            program.transition_to(OverviewState())
         elif event.ui_element == getattr(self, "_btn_zoom_in", None):
             canvas_w = max(100, program.screen.get_width() - SIDEBAR_WIDTH)
             self._zoom(program, 1.25, (canvas_w // 2, program.screen.get_height() // 2))
         elif event.ui_element == getattr(self, "_btn_zoom_out", None):
             canvas_w = max(100, program.screen.get_width() - SIDEBAR_WIDTH)
             self._zoom(program, 0.8, (canvas_w // 2, program.screen.get_height() // 2))
-        elif event.type == pygame_gui.UI_DROP_DOWN_MENU_CHANGED and event.ui_element == self._routing_dropdown:
-            selected = event.text
-            program.set_routing_algorithm(selected)
         else:
             for val, btn in self._speed_buttons.items():
                 if event.ui_element == btn:
@@ -4730,18 +4686,8 @@ class SimulationRunningState(ProgramState):
         elif key == pygame.K_f:
             program.simulation_options.autonomous_drones = not program.simulation_options.autonomous_drones
         elif key == pygame.K_r:
-            if program.simulation:
-                program.simulation.grid_world.clear_temporary_walls()
-                program.simulation.prepare()
-                program.drone_routes = {}
-                if program.drone_controller is not None:
-                    program.drone_controller.reset()
-                if program.rl_evacuee_controller is not None:
-                    program.rl_evacuee_controller.reset()
-                if getattr(program, "floor_preview", None) is not None:
-                    program.floor_preview.reset()
-                program.plan_drone_routes()
-            program.transition_to(SimulationPausedState())
+            program.reset_simulation_run()
+            program.transition_to(OverviewState())
         elif key == pygame.K_s and pygame.key.get_mods() & (pygame.KMOD_CTRL | pygame.KMOD_META):
             _save_project(program)
         import utils.config as config
@@ -4883,12 +4829,12 @@ class SimulationRunningState(ProgramState):
         screen.blit(hint_surf, hint_surf.get_rect(center=hint_rect.center))
 
 
-class SimulationPausedState(ProgramState):
-    name = "simulation_paused"
+class _SimulationIdleState(ProgramState):
     can_pan = True
     render_options_enabled = True
     floor_switch_enabled = True
-    key_bindings = ()
+    has_simulation_view = True
+    is_ready = False
 
     def __init__(self):
         super().__init__()
@@ -4897,10 +4843,9 @@ class SimulationPausedState(ProgramState):
         self._menu_btn = None
         self._nav_edit = None
         self._nav_sim = None
-        self._btn_hazard = None
+        self._btn_start = None
         self._btn_resume = None
         self._btn_reset = None
-        self._btn_start_sim = None
         self._btn_toggle_clusters = None
         self._btn_toggle_connections = None
         self._btn_toggle_routes = None
@@ -4925,7 +4870,7 @@ class SimulationPausedState(ProgramState):
         simulation = program.simulation
         self.initial_flow_estimate = (
             program.coordinator.forecast_initial_flow(simulation)
-            if program.coordinator and simulation and simulation.prepared and not simulation.started else None
+            if self.is_ready and program.coordinator and simulation and simulation.prepared else None
         )
 
     def handle_resize(self, program, *args):
@@ -4968,7 +4913,7 @@ class SimulationPausedState(ProgramState):
         tab_item_w = 128
         self._nav_edit = pygame_gui.elements.UIButton(
             pygame.Rect(switcher_x + 2, 9, tab_item_w, 30),
-            "Edit Map",
+            "Edit Map" if self.is_ready else "Hazards Editor",
             manager=program.ui_manager,
             object_id="#nav_item_inactive",
         )
@@ -4988,23 +4933,28 @@ class SimulationPausedState(ProgramState):
         gap = 4
         opts = program.view_options
 
-        configuring = program.simulation is not None and not program.simulation.started
-        self._btn_hazard = pygame_gui.elements.UIButton(
-            pygame.Rect(tool_x, 270, btn_w_half if configuring else tool_w, 30),
-            "Place Hazards (M)",
-            manager=program.ui_manager,
-            object_id="#tool_btn",
-        )
-        self.drone_policy_dropdown = None
-        if configuring:
+        playback_y = 270
+        view_y, speed_y = (448, 570) if self.is_ready else (376, 494)
+        sections = [("PLAYBACK", playback_y)]
+        if self.is_ready:
+            policy_y, routing_y = 332, 390
+            sections.extend((("DRONE POLICY", policy_y), ("ROUTING ALGORITHM", routing_y)))
             self.drone_policy_dropdown = pygame_gui.elements.UIDropDownMenu(
                 options_list=["A*", "DQN Model"],
                 starting_option="DQN Model" if program.simulation_options.rl_drones else "A*",
-                relative_rect=pygame.Rect(tool_x + btn_w_half + gap, 270, btn_w_half, 30),
+                relative_rect=pygame.Rect(tool_x, policy_y, tool_w, 30),
                 manager=program.ui_manager,
             )
+            self._routing_dropdown = pygame_gui.elements.UIDropDownMenu(
+                options_list=["Dijkstra", "A*", "Bidirectional Dijkstra", "BFS"],
+                starting_option=program.routing_algorithm,
+                relative_rect=pygame.Rect(tool_x, routing_y, tool_w, 32),
+                manager=program.ui_manager,
+                object_id="#dropdown_routing",
+            )
+        self.sidebar_sections = (*sections, ("VIEW OPTIONS", view_y), ("SPEED", speed_y))
 
-        y = 338
+        y = view_y
         self._btn_toggle_clusters = pygame_gui.elements.UIButton(
             pygame.Rect(tool_x, y, btn_w_half, 26),
             "Clusters",
@@ -5017,7 +4967,7 @@ class SimulationPausedState(ProgramState):
             manager=program.ui_manager,
             object_id="#tool_btn_selected" if opts.show_cluster_connections else "#tool_btn",
         )
-        y = 368
+        y += 30
         self._btn_toggle_routes = pygame_gui.elements.UIButton(
             pygame.Rect(tool_x, y, btn_w_half, 26),
             "Guide Routes",
@@ -5026,58 +4976,51 @@ class SimulationPausedState(ProgramState):
         )
         self._btn_toggle_assignments = pygame_gui.elements.UIButton(
             pygame.Rect(tool_x + btn_w_half + gap, y, btn_w_half, 26),
-            "Assign",
+            "Assignments",
             manager=program.ui_manager,
             object_id="#tool_btn_selected" if opts.show_assignments else "#tool_btn",
         )
-        y = 398
+        y += 30
         self._btn_toggle_grid = pygame_gui.elements.UIButton(
             pygame.Rect(tool_x, y, btn_w_half, 26),
             "Grid",
             manager=program.ui_manager,
             object_id="#tool_btn_selected" if opts.show_grid else "#tool_btn",
         )
-        self._btn_toggle_heatmap = pygame_gui.elements.UIButton(
-            pygame.Rect(tool_x + btn_w_half + gap, y, btn_w_half, 26),
-            "Heatmap",
-            manager=program.ui_manager,
-            object_id="#tool_btn_selected" if getattr(opts, "show_heatmap", False) else "#tool_btn",
-        )
+        if self.is_ready:
+            self._btn_start = pygame_gui.elements.UIButton(
+                pygame.Rect(tool_x, playback_y, tool_w, 32),
+                "Start",
+                manager=program.ui_manager,
+                object_id="#btn_playback",
+            )
+        else:
+            self._btn_toggle_heatmap = pygame_gui.elements.UIButton(
+                pygame.Rect(tool_x + btn_w_half + gap, y, btn_w_half, 26),
+                "Heatmap",
+                manager=program.ui_manager,
+                object_id="#tool_btn_selected" if opts.show_heatmap else "#tool_btn",
+            )
+            self._btn_resume = pygame_gui.elements.UIButton(
+                pygame.Rect(tool_x, playback_y, btn_w_half, 32),
+                "Resume",
+                manager=program.ui_manager,
+                object_id="#btn_playback",
+            )
+            self._btn_reset = pygame_gui.elements.UIButton(
+                pygame.Rect(tool_x + btn_w_half + gap, playback_y, btn_w_half, 32),
+                "Reset Run",
+                manager=program.ui_manager,
+                object_id="#btn_playback",
+            )
+            self._btn_finish = pygame_gui.elements.UIButton(
+                pygame.Rect(tool_x, playback_y + 36, tool_w, 30),
+                "Finish Simulation",
+                manager=program.ui_manager,
+                object_id="#btn_playback",
+            )
 
-        y = 462
-        current_algo = getattr(program, "routing_algorithm", "Dijkstra")
-        algo_options = ["Dijkstra", "A*", "Bidirectional Dijkstra", "BFS"]
-        self._routing_dropdown = pygame_gui.elements.UIDropDownMenu(
-            options_list=algo_options,
-            starting_option=current_algo,
-            relative_rect=pygame.Rect(tool_x, y, tool_w, 32),
-            manager=program.ui_manager,
-            object_id="#dropdown_routing",
-        )
-
-        y = 532
-        resume_text = "Resume" if (program.simulation and program.simulation.started) else "Start"
-        self._btn_resume = pygame_gui.elements.UIButton(
-            pygame.Rect(tool_x, y, btn_w_half, 32),
-            resume_text,
-            manager=program.ui_manager,
-            object_id="#btn_playback",
-        )
-        self._btn_reset = pygame_gui.elements.UIButton(
-            pygame.Rect(tool_x + btn_w_half + gap, y, btn_w_half, 32),
-            "Reset",
-            manager=program.ui_manager,
-            object_id="#btn_playback",
-        )
-        y = 568
-        self._btn_finish = pygame_gui.elements.UIButton(
-            pygame.Rect(tool_x, y, tool_w, 30),
-            "Finish Simulation",
-            manager=program.ui_manager,
-            object_id="#btn_playback",
-        )
-
-        y = 636
+        y = speed_y
         speed_opts = [("1x", 1.0), ("2x", 2.0), ("4x", 4.0), ("8x", 8.0)]
         sp_w = (tool_w - 3 * gap) // 4
         cur_speed = getattr(program, "simulation_speed", 1.0)
@@ -5113,9 +5056,9 @@ class SimulationPausedState(ProgramState):
             return
         if event.ui_element == self._save_btn:
             _save_project(program)
-        elif event.ui_element == self._btn_resume:
+        elif event.ui_element == (self._btn_start if self.is_ready else self._btn_resume):
             program.transition_to(SimulationRunningState())
-        elif event.ui_element == self._btn_finish:
+        elif not self.is_ready and event.ui_element == self._btn_finish:
             program.transition_to(ResultsState())
         elif event.ui_element == self._menu_btn:
             cur_size = program.screen.get_size()
@@ -5123,9 +5066,7 @@ class SimulationPausedState(ProgramState):
                 program.ui_manager.set_window_resolution(cur_size)
             program.transition_to(MainMenuState())
         elif event.ui_element == self._nav_edit:
-            program.transition_to(EditorState())
-        elif event.ui_element == self._btn_hazard:
-            program.transition_to(SimulationEditorState())
+            program.transition_to(EditorState() if self.is_ready else SimulationEditorState())
         elif event.ui_element == self._btn_toggle_clusters:
             program.view_options.show_clusters = not program.view_options.show_clusters
             self._rebuild_ui(program)
@@ -5141,29 +5082,20 @@ class SimulationPausedState(ProgramState):
         elif event.ui_element == self._btn_toggle_grid:
             program.view_options.show_grid = not program.view_options.show_grid
             self._rebuild_ui(program)
-        elif event.ui_element == self._btn_toggle_heatmap:
+        elif not self.is_ready and event.ui_element == self._btn_toggle_heatmap:
             program.view_options.show_heatmap = not program.view_options.show_heatmap
             self._rebuild_ui(program)
-        elif event.ui_element == self._btn_reset:
-            if program.simulation:
-                program.simulation.grid_world.clear_temporary_walls()
-                program.simulation.prepare()
-                program.drone_routes = {}
-                if program.drone_controller is not None:
-                    program.drone_controller.reset()
-                if program.rl_evacuee_controller is not None:
-                    program.rl_evacuee_controller.reset()
-                if getattr(program, "floor_preview", None) is not None:
-                    program.floor_preview.reset()
-                program.plan_drone_routes()
-            self.enter(program)
+        elif not self.is_ready and event.ui_element == self._btn_reset:
+            program.reset_simulation_run()
+            program.transition_to(OverviewState())
         elif event.ui_element == getattr(self, "_btn_zoom_in", None):
             canvas_w = max(100, program.screen.get_width() - SIDEBAR_WIDTH)
             self._zoom(program, 1.25, (canvas_w // 2, program.screen.get_height() // 2))
         elif event.ui_element == getattr(self, "_btn_zoom_out", None):
             canvas_w = max(100, program.screen.get_width() - SIDEBAR_WIDTH)
             self._zoom(program, 0.8, (canvas_w // 2, program.screen.get_height() // 2))
-        elif event.type == pygame_gui.UI_DROP_DOWN_MENU_CHANGED and event.ui_element == self._routing_dropdown:
+        elif (self.is_ready and event.type == pygame_gui.UI_DROP_DOWN_MENU_CHANGED
+              and event.ui_element == self._routing_dropdown):
             selected = event.text
             program.set_routing_algorithm(selected)
             self._refresh_initial_flow_estimate(program)
@@ -5191,24 +5123,16 @@ class SimulationPausedState(ProgramState):
     def handle_key(self, program, key):
         if key == pygame.K_SPACE:
             program.transition_to(SimulationRunningState())
-        elif key == pygame.K_m:
+        elif not self.is_ready and key == pygame.K_m:
             program.transition_to(SimulationEditorState())
         elif key == pygame.K_h:
             program.view_options.show_assignments = not program.view_options.show_assignments
             self._rebuild_ui(program)
-        elif key == pygame.K_r:
-            if program.simulation:
-                program.simulation.grid_world.clear_temporary_walls()
-                program.simulation.prepare()
-                program.drone_routes = {}
-                if program.drone_controller is not None:
-                    program.drone_controller.reset()
-                if program.rl_evacuee_controller is not None:
-                    program.rl_evacuee_controller.reset()
-                if getattr(program, "floor_preview", None) is not None:
-                    program.floor_preview.reset()
-                program.plan_drone_routes()
-            self.enter(program)
+        elif not self.is_ready and key == pygame.K_r:
+            program.reset_simulation_run()
+            program.transition_to(OverviewState())
+        elif not self.is_ready and key == pygame.K_x:
+            program.transition_to(ResultsState())
         elif key == pygame.K_s and pygame.key.get_mods() & (pygame.KMOD_CTRL | pygame.KMOD_META):
             _save_project(program)
         import utils.config as config
@@ -5302,11 +5226,27 @@ class SimulationPausedState(ProgramState):
         screen.blit(hint_surf, hint_surf.get_rect(center=hint_rect.center))
 
 
+class OverviewState(_SimulationIdleState):
+    name = "overview"
+    is_ready = True
+
+
+class SimulationPausedState(_SimulationIdleState):
+    name = "simulation_paused"
+
+    def enter(self, program):
+        if not program.simulation.started:
+            program.transition_to(OverviewState())
+            return
+        super().enter(program)
+
+
 class SimulationEditorState(ProgramState):
     name = "simulation_editor"
     can_pan = True
     render_options_enabled = True
     floor_switch_enabled = True
+    has_simulation_view = True
     key_bindings = ()
 
     def __init__(self):
@@ -5321,6 +5261,9 @@ class SimulationEditorState(ProgramState):
         self._btn_floor_preview = None
 
     def enter(self, program):
+        if not program.simulation.started:
+            program.transition_to(OverviewState())
+            return
         if getattr(program, "floor_preview", None) is not None and program.simulation is not None:
             program.floor_preview.sync(program.simulation)
         self._rebuild_ui(program)
@@ -5371,15 +5314,15 @@ class SimulationEditorState(ProgramState):
         tab_item_w = 128
         self._nav_edit = pygame_gui.elements.UIButton(
             pygame.Rect(switcher_x + 2, 9, tab_item_w, 30),
-            "Edit Map",
+            "Hazards Editor",
             manager=program.ui_manager,
-            object_id="#nav_item_inactive",
+            object_id="#nav_item_active",
         )
         self._nav_sim = pygame_gui.elements.UIButton(
             pygame.Rect(switcher_x + 2 + tab_item_w, 9, tab_item_w, 30),
             "Simulate",
             manager=program.ui_manager,
-            object_id="#nav_item_active",
+            object_id="#nav_item_inactive",
         )
 
         world = program.simulation.grid_world if program.simulation else None
@@ -5390,7 +5333,7 @@ class SimulationEditorState(ProgramState):
 
         self._btn_done = pygame_gui.elements.UIButton(
             pygame.Rect(tool_x, 248, tool_w, 38),
-            "Done (Return to Simulation)",
+            "Done",
             manager=program.ui_manager,
             object_id="#btn_playback",
         )
@@ -5449,8 +5392,6 @@ class SimulationEditorState(ProgramState):
             if program.ui_manager:
                 program.ui_manager.set_window_resolution(cur_size)
             program.transition_to(MainMenuState())
-        elif event.ui_element == self._nav_edit:
-            program.transition_to(EditorState())
         elif event.ui_element in (self._nav_sim, self._btn_done):
             program.transition_to(SimulationPausedState())
         elif event.ui_element == self._btn_clear_hazards:
@@ -5598,7 +5539,7 @@ class ResultsState(ProgramState):
         self._menu_btn = None
         self._btn_export_png = None
         self._btn_export_csv = None
-        self._btn_back_sim = None
+        self._btn_new_run = None
         self._btn_back_edit = None
         self._chart_surface = None
         self._chart_surface_size = None
@@ -5661,9 +5602,9 @@ class ResultsState(ProgramState):
             manager=program.ui_manager,
             object_id="#btn_playback",
         )
-        self._btn_back_sim = pygame_gui.elements.UIButton(
+        self._btn_new_run = pygame_gui.elements.UIButton(
             pygame.Rect(nav_right - menu_w - 10 - edit_w - 10 - sim_w, btn_y, sim_w, btn_h),
-            "Back to Simulation",
+            "New Run",
             manager=program.ui_manager,
             object_id="#btn_playback",
         )
@@ -5869,8 +5810,9 @@ class ResultsState(ProgramState):
                     msg = program.simulation.metrics.export_csv(filepath=path)
                     self._feedback_msg = f"Data saved: {os.path.basename(msg)}"
                     self._feedback_timer = 5.0
-        elif event.ui_element == self._btn_back_sim:
-            program.transition_to(SimulationPausedState())
+        elif event.ui_element == self._btn_new_run:
+            program.reset_simulation_run()
+            program.transition_to(OverviewState())
         elif event.ui_element == self._btn_back_edit:
             program.transition_to(EditorState())
         elif event.ui_element == self._menu_btn:
@@ -5880,7 +5822,8 @@ class ResultsState(ProgramState):
             program.transition_to(MainMenuState())
 
     def handle_key(self, program, key):
-        if key in (pygame.K_ESCAPE, pygame.K_p):
-            program.transition_to(SimulationPausedState())
+        if key == pygame.K_r:
+            program.reset_simulation_run()
+            program.transition_to(OverviewState())
         elif key in (pygame.K_RETURN, pygame.K_KP_ENTER):
             program.transition_to(EditorState())

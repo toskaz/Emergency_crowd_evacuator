@@ -2,7 +2,6 @@ from pathlib import Path
 import pygame
 from graphics.colors import Color
 from graphics.fonts import get_font
-from grids.cluster import ClusterType
 from graphics.renderer import (
     draw_map,
     draw_infinite_map,
@@ -107,7 +106,7 @@ class Window:
         scale_h = draw_map_scale(self.screen, self.tiny_font, top_left=(14, scale_top_y), cell_size_m=cell_m)
 
         next_stack_y = scale_top_y + scale_h + 6
-        if getattr(context.view_options, "show_heatmap", False):
+        if context.simulation.started and getattr(context.view_options, "show_heatmap", False):
             heat_h = draw_heatmap_legend(self.screen, self.tiny_font, top_left=(14, next_stack_y))
             next_stack_y += heat_h + 6
 
@@ -153,7 +152,7 @@ class Window:
     def _draw_overlays(self, context):
         world = context.simulation.grid_world
         options = context.view_options
-        if getattr(options, "show_heatmap", False):
+        if context.simulation.started and getattr(options, "show_heatmap", False):
             draw_heatmap(self.screen, world.active_floor)
         if options.show_cluster_connections:
             draw_cluster_edges(self.screen, world.cluster_grid)
@@ -166,7 +165,7 @@ class Window:
             world,
             font=self.small_font,
             link_mode=context.link_stairs_mode,
-            is_sim=getattr(context.state, "name", "").startswith("simulation"),
+            is_sim=context.state.has_simulation_view,
             simulation=context.simulation,
         )
         draw_exit_badges(
@@ -238,7 +237,7 @@ class Window:
         else:
             val_scale = self.font.render(f"1 cell = {round(cell_m * 100)} cm", True, (240, 240, 240))
 
-        if context.state.name in ("editor", "overview"):
+        if context.state.name == "editor":
             scale_header = self.tiny_font.render("SCALE", True, Color.TEXT_MUTED.value)
             screen.blit(scale_header, (sidebar_x + 16, 56))
             card_rect = pygame.Rect(sidebar_x + 16, 76, 248, 38)
@@ -253,34 +252,32 @@ class Window:
             divider_y = 124
             pygame.draw.line(screen, (52, 52, 52), (sidebar_x + 16, divider_y), (screen_w - 16, divider_y), 1)
 
-            if context.state.name == "editor":
-                tools_header = self.tiny_font.render("TOOLS", True, (181, 181, 181))
-                screen.blit(tools_header, (sidebar_x + 16, divider_y + 8))
-                mode_label = self.tiny_font.render("Edit Mode", True, (141, 141, 141))
-                screen.blit(mode_label, (screen_w - 16 - mode_label.get_width(), divider_y + 8))
+            tools_header = self.tiny_font.render("TOOLS", True, (181, 181, 181))
+            screen.blit(tools_header, (sidebar_x + 16, divider_y + 8))
+            mode_label = self.tiny_font.render("Edit Mode", True, (141, 141, 141))
+            screen.blit(mode_label, (screen_w - 16 - mode_label.get_width(), divider_y + 8))
 
-                act_div_y = 242
-                pygame.draw.line(screen, (52, 52, 52), (sidebar_x + 16, act_div_y), (screen_w - 16, act_div_y), 1)
-                actions_header = self.tiny_font.render("ACTIONS", True, (181, 181, 181))
-                screen.blit(actions_header, (sidebar_x + 16, act_div_y + 8))
+            act_div_y = 242
+            pygame.draw.line(screen, (52, 52, 52), (sidebar_x + 16, act_div_y), (screen_w - 16, act_div_y), 1)
+            actions_header = self.tiny_font.render("ACTIONS", True, (181, 181, 181))
+            screen.blit(actions_header, (sidebar_x + 16, act_div_y + 8))
 
-                world = context.simulation.grid_world if context.simulation else None
-                if world and len(world.floors) > 1:
-                    act_floor_id = world.active_floor_id
-                    stair_div_y = 446 if act_floor_id > 0 else 412
-                    pygame.draw.line(screen, (52, 52, 52), (sidebar_x + 16, stair_div_y), (screen_w - 16, stair_div_y), 1)
-                    stair_hdr = self.tiny_font.render("STAIR LINKS", True, (181, 181, 181))
-                    screen.blit(stair_hdr, (sidebar_x + 16, stair_div_y + 8))
-            elif context.state.name == "overview":
-                self._draw_sidebar_stairs_info(context, sidebar_x, screen_w)
-                opt_div_y = 320
-                pygame.draw.line(screen, (52, 52, 52), (sidebar_x + 16, opt_div_y), (screen_w - 16, opt_div_y), 1)
-                view_header = self.tiny_font.render("VIEW OPTIONS", True, (181, 181, 181))
-                screen.blit(view_header, (sidebar_x + 16, opt_div_y + 8))
+            world = context.simulation.grid_world if context.simulation else None
+            if world and len(world.floors) > 1:
+                act_floor_id = world.active_floor_id
+                stair_div_y = 446 if act_floor_id > 0 else 412
+                pygame.draw.line(screen, (52, 52, 52), (sidebar_x + 16, stair_div_y), (screen_w - 16, stair_div_y), 1)
+                stair_hdr = self.tiny_font.render("STAIR LINKS", True, (181, 181, 181))
+                screen.blit(stair_hdr, (sidebar_x + 16, stair_div_y + 8))
 
         else:
             estimate = getattr(context.state, "initial_flow_estimate", None)
-            stats_title = "COORDINATOR FORECAST" if estimate is not None else "SIMULATION STATS"
+            stats_title = {
+                "overview": "READY · COORDINATOR FORECAST" if estimate is not None else "READY",
+                "simulation_running": "RUNNING · SIMULATION STATS",
+                "simulation_paused": "PAUSED · SIMULATION STATS",
+                "simulation_editor": "EDITING HAZARDS",
+            }.get(context.state.name, "SIMULATION STATS")
             stats_header = self.tiny_font.render(stats_title, True, Color.TEXT_MUTED.value)
             screen.blit(stats_header, (sidebar_x + 16, 56))
 
@@ -376,83 +373,11 @@ class Window:
                 note_surf = self.tiny_font.render(note, True, Color.TEXT_MUTED.value)
                 screen.blit(note_surf, (tbl_x + 8, tbl_y + tbl_h + 8))
 
-            if context.state.name in ("simulation_paused", "simulation_running"):
-                tools_div_y = 242
-                pygame.draw.line(screen, (52, 52, 52), (sidebar_x + 16, tools_div_y), (screen_w - 16, tools_div_y), 1)
-                tools_header = self.tiny_font.render("TOOLS", True, (181, 181, 181))
-                screen.blit(tools_header, (sidebar_x + 16, tools_div_y + 8))
-                if context.state.name == "simulation_paused" and context.state.drone_policy_dropdown is not None:
-                    policy_header = self.tiny_font.render("DRONE POLICY", True, (181, 181, 181))
-                    screen.blit(policy_header, (context.state.drone_policy_dropdown.rect.x, tools_div_y + 8))
-
-                opt_div_y = 310
-                pygame.draw.line(screen, (52, 52, 52), (sidebar_x + 16, opt_div_y), (screen_w - 16, opt_div_y), 1)
-                view_header = self.tiny_font.render("VIEW OPTIONS", True, (181, 181, 181))
-                screen.blit(view_header, (sidebar_x + 16, opt_div_y + 8))
-
-                algo_div_y = 434
-                pygame.draw.line(screen, (52, 52, 52), (sidebar_x + 16, algo_div_y), (screen_w - 16, algo_div_y), 1)
-                algo_header = self.tiny_font.render("ROUTING ALGORITHM", True, (181, 181, 181))
-                screen.blit(algo_header, (sidebar_x + 16, algo_div_y + 8))
-
-                pb_div_y = 504
-                pygame.draw.line(screen, (56, 56, 56), (sidebar_x + 16, pb_div_y), (screen_w - 16, pb_div_y), 1)
-                pb_header = self.tiny_font.render("SIMULATION PLAYBACK", True, (170, 170, 170))
-                screen.blit(pb_header, (sidebar_x + 16, pb_div_y + 8))
-
-                speed_div_y = 608
-                pygame.draw.line(screen, (56, 56, 56), (sidebar_x + 16, speed_div_y), (screen_w - 16, speed_div_y), 1)
-                speed_header = self.tiny_font.render("SPEED", True, (170, 170, 170))
-                screen.blit(speed_header, (sidebar_x + 16, speed_div_y + 8))
-
-    def _draw_sidebar_stairs_info(self, context, sidebar_x, screen_w):
-        if not context.simulation or not context.simulation.grid_world:
-            return
-        world = context.simulation.grid_world
-        if not world.floors:
-            return
-        floor = world.active_floor
-        floor_id = world.active_floor_id
-
-        header = self.tiny_font.render(f"STAIRS (FLOOR {floor_id + 1})", True, (181, 181, 181))
-        self.screen.blit(header, (sidebar_x + 16, 142))
-
-        card_rect = pygame.Rect(sidebar_x + 16, 164, 248, 102)
-        pygame.draw.rect(self.screen, Color.CARD_BG.value, card_rect, border_radius=7)
-        pygame.draw.rect(self.screen, Color.CARD_BORDER.value, card_rect, 1, border_radius=7)
-
-        stair_clusters = [
-            (cid, c) for cid, c in enumerate(floor.cluster_grid.clusters)
-            if c.type is ClusterType.STAIRS and c.cells
-        ]
-
-        if not stair_clusters:
-            empty_txt = self.small_font.render("No stairs on this floor", True, (130, 130, 130))
-            self.screen.blit(empty_txt, (card_rect.x + 12, card_rect.y + 12))
-            return
-
-        row_y = card_rect.y + 10
-        for cid, cluster in stair_clusters[:4]:
-            cx, cy = cluster.get_centroid()
-            s_name = world.get_stair_name(floor_id, cid)
-            is_pending = (world.pending_stair_endpoint == (floor_id, cid))
-            if is_pending:
-                status_text = "Selected..."
-                status_color = (255, 230, 50)
-            elif cluster.linked_to is not None:
-                t_floor, t_cid = cluster.linked_to
-                t_name = world.get_stair_name(t_floor, t_cid)
-                status_text = f"-> Floor {t_floor + 1} ({t_name})"
-                status_color = (16, 185, 129)
-            else:
-                status_text = "Unlinked"
-                status_color = (239, 68, 68)
-
-            left_lbl = self.small_font.render(s_name, True, (220, 220, 220))
-            right_lbl = self.small_font.render(status_text, True, status_color)
-            self.screen.blit(left_lbl, (card_rect.x + 12, row_y))
-            self.screen.blit(right_lbl, (card_rect.right - right_lbl.get_width() - 12, row_y))
-            row_y += 22
+            for label, control_y in context.state.sidebar_sections:
+                divider_y = control_y - 28
+                pygame.draw.line(screen, (52, 52, 52), (sidebar_x + 16, divider_y), (screen_w - 16, divider_y), 1)
+                header = self.tiny_font.render(label, True, (181, 181, 181))
+                screen.blit(header, (sidebar_x + 16, divider_y + 8))
 
     def close(self):
         self.is_open = False
