@@ -5,7 +5,8 @@ import math
 
 import networkx as nx
 
-from controls.flow_forecast import FlowForecast, InitialFlowEstimate
+from controls.flow_forecast import FlowForecast
+from controls.initial_flow import estimate_initial_flow
 from controls.line_of_sight import can_see
 from graph_approach.navigation_graphx import NavigationGraphx
 from grids.cluster import ClusterType
@@ -320,9 +321,6 @@ class GlobalCoordinator:
     def _initial_flow_forecast(self, simulation):
         forecast = FlowForecast(self.world)
         routes = {}
-        if forecast.door_flow is None:
-            return forecast, routes
-
         # Live followers are discovered after Start. Use the map's assignments at tick zero.
         forecast.group_sizes = Counter(person.assigned_drone_id for person in simulation.evacuees)
         exits = set(self.get_exit_nodes())
@@ -345,7 +343,8 @@ class GlobalCoordinator:
         for drone in forecast.route_order(routes, routes):
             current = routes[drone]
             start = current[0]
-            if forecast.door_flow.doorway_of_node(start) is not None:
+            doorway = forecast.door_flow.doorway_of_node(start)
+            if doorway is not None and doorway.kind == "exit":
                 continue
             candidates = self.flow_routes(drone, start, forecast=forecast)
             route, _, _ = forecast.faster_route(drone, current, candidates)
@@ -354,15 +353,8 @@ class GlobalCoordinator:
                 forecast.reserve_routes(simulation.drones, routes)
 
     def forecast_initial_flow(self, simulation):
-        forecast, routes = self._initial_flow_forecast(simulation)
-        finish_ticks = max(
-            (forecast.finish_time(drone, route) for drone, route in routes.items()), default=0.0
-        )
-        return InitialFlowEstimate(
-            finish_ticks * simulation.get_step_duration_s(),
-            sum(forecast.group_size(drone) for drone in routes),
-            len(simulation.evacuees),
-        )
+        _, routes = self._initial_flow_forecast(simulation)
+        return estimate_initial_flow(simulation, routes)
 
     def on_environment_changed(self, drones):
         replanned_drones = []

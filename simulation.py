@@ -131,7 +131,7 @@ class Simulation:
             self.remove_evacuated()
 
         if self.grid_world.door_flow is not None:
-            self.grid_world.door_flow.end_tick(self.evacuees)
+            self.grid_world.door_flow.end_tick(self.evacuees, self.drones)
         self.grid_world.rebuild_simulation_grid(self.evacuees, self.drones)
         self.step_count += 1
         self.metrics.update(self)

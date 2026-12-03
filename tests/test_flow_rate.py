@@ -14,9 +14,10 @@ from flow_maps import (
 )
 
 import compare_flow_rate
-from controls.flow_forecast import FlowForecast, door_timeline
+from controls.flow_forecast import FlowForecast, FlowRerouter, door_timeline
 from controls.action import Action
 from controls.global_coordinator import GlobalCoordinator
+from controls.initial_flow import _schedule_doorways
 from grids.cluster import ClusterType
 from grids.cluster_grid import ClusterGrid
 from grids.door_flow import DoorFlow
@@ -141,7 +142,7 @@ class TimelineTest(unittest.TestCase):
 
 
 class LiveQueueForecastTest(ConfigTestCase):
-    def test_exit_forecast_uses_observed_flow_and_excludes_own_followers_from_wait(self):
+    def test_routing_wait_uses_nominal_capacity_and_excludes_own_followers(self):
         config.door_flow_enabled = True
         simulation = simulation_from_rows(ONE_CELL_EXIT)
         place_people(simulation, [(8, 2), (8, 3)])
@@ -168,11 +169,37 @@ class LiveQueueForecastTest(ConfigTestCase):
         forecast.observe(simulation)
         self.assertEqual(flow.forecast_doorway(doorway).queue, 2)
         self.assertAlmostEqual(
-            forecast.wait_at(doorway, forecast.tick, own_drone), forecast.pass_ticks(doorway, 1)
+            forecast.wait_at(doorway, forecast.tick, own_drone), 1 / doorway.capacity
         )
 
 
 class InitialFlowEstimateTest(ConfigTestCase):
+    def test_starting_in_a_doorway_still_allows_the_quieter_exit(self):
+        config.door_flow_enabled = True
+        config.door_reroute_enabled = True
+        simulation = simulation_from_rows(compare_flow_rate.TWO_EXITS)
+        guide = place_drone(simulation, 5, 6)
+        other = place_drone(simulation, 5, 10)
+        crowded_room = [(x, y) for x in range(1, 13) for y in range(8, 13) if (x, y) != (5, 10)]
+        place_people(simulation, [(5, 5), *crowded_room])
+        guide.drone_id, other.drone_id = 0, 1
+        simulation.evacuees[0].assigned_drone_id = guide.drone_id
+        for person in simulation.evacuees[1:]:
+            person.assigned_drone_id = other.drone_id
+        simulation.reset_door_flow()
+        world = simulation.grid_world
+        coordinator = GlobalCoordinator(world)
+        routes = coordinator.plan_initial_routes(simulation.drones)
+        original_exit = routes[guide][-1]
+        self.assertEqual(routes[other][-1], original_exit)
+        self.assertEqual(world.door_flow.doorway_of_node(routes[guide][0]).kind, "door")
+
+        coordinator.plan_initial_flow_routes(simulation)
+
+        self.assertNotEqual(routes[guide][-1], original_exit)
+        self.assertEqual(routes[other][-1], original_exit)
+        self.assertEqual(simulation.step_count, 0)
+
     def test_starting_crowd_changes_planned_exit_before_first_tick(self):
         config.door_flow_enabled = True
         config.door_reroute_enabled = True
@@ -197,7 +224,7 @@ class InitialFlowEstimateTest(ConfigTestCase):
         self.assertEqual(simulation.step_count, 0)
         self.assertIsNone(simulation.grid_world.flow_forecast)
 
-    def test_preview_matches_live_forecast_for_same_groups_and_routes(self):
+    def test_preview_is_repeatable_and_does_not_change_live_state(self):
         config.door_flow_enabled = True
         simulation = compare_flow_rate.two_exit_simulation(random.Random(1000))
         world = simulation.grid_world
@@ -214,18 +241,76 @@ class InitialFlowEstimateTest(ConfigTestCase):
         self.assertIsNone(world.flow_forecast)
         self.assertEqual(simulation.drone_followers, {})
 
-        by_id = {drone.drone_id: drone for drone in simulation.drones}
-        simulation.drone_followers = {
-            person: by_id[person.assigned_drone_id] for person in simulation.evacuees
-        }
-        live = FlowForecast(world)
-        live.rebuild(simulation, routes)
-        finish = max(live.finish_time(drone, route) for drone, route in routes.items())
-        self.assertGreater(finish, max(live.pass_ticks(
-            world.door_flow.doorway_of_node(route[-1]), live.group_size(drone)
-        ) for drone, route in routes.items()))
-        self.assertAlmostEqual(estimate.clearance_seconds, finish * simulation.get_step_duration_s())
+        self.assertEqual(coordinator.forecast_initial_flow(simulation), estimate)
         self.assertAlmostEqual(estimate.people_per_second, 35 / estimate.clearance_seconds)
+
+    def test_preview_uses_people_positions_and_startup_even_without_live_tracking(self):
+        config.door_flow_enabled = False
+        for x, startup in ((22, 0), (4, config.drone_startup_catchup_ticks)):
+            with self.subTest(x=x):
+                simulation = simulation_from_rows(["#" * 50, "#" + "." * 48 + "E", "#" * 50])
+                floor = simulation.grid_world.active_floor
+                floor.map_grid.set(24, 1, CellType.DRONE)
+                floor.map_grid.set(x, 1, CellType.EVACUEE)
+                simulation.prepare()
+                coordinator = GlobalCoordinator(simulation.grid_world)
+                coordinator.plan_initial_routes(simulation.drones)
+
+                estimate = coordinator.forecast_initial_flow(simulation)
+
+                self.assertEqual(estimate.people_covered, 1)
+                steps = 49 - x + startup
+                self.assertEqual(estimate.clearance_seconds, steps * simulation.get_step_duration_s())
+                self.assertIsNone(simulation.grid_world.door_flow)
+
+    def test_preview_uses_evacuee_stair_transit_time(self):
+        rows = ["#" * 12, "#" + "." * 10 + "#", "#" * 12]
+        upper = map_from_rows(rows)
+        upper.set(6, 1, CellType.STAIRS)
+        upper.set(11, 1, CellType.EXIT)
+        simulation = simulation_from_rows(rows)
+        world = simulation.grid_world
+        world.set_map_cell(0, 2, 1, CellType.EVACUEE)
+        world.set_map_cell(0, 3, 1, CellType.DRONE)
+        world.set_map_cell(0, 6, 1, CellType.STAIRS)
+        world.add_floor_from_map(upper)
+        world.connect_stair_clusters(world.stair_cluster_at(0, 6, 1), world.stair_cluster_at(1, 6, 1))
+        simulation.prepare()
+        coordinator = GlobalCoordinator(world)
+        coordinator.plan_initial_routes(simulation.drones)
+
+        estimate = coordinator.forecast_initial_flow(simulation)
+
+        self.assertEqual(estimate.people_covered, 1)
+        steps = 4 + world.stair_transit_steps(0, 1, "evacuee") + 5
+        self.assertEqual(estimate.clearance_seconds, steps * simulation.get_step_duration_s())
+
+    def test_preview_allows_parallel_departures_across_a_wide_exit(self):
+        simulation = simulation_from_rows(WIDE_EXIT)
+        floor = simulation.grid_world.active_floor
+        floor.map_grid.set(7, 2, CellType.DRONE)
+        for y in (1, 2, 3):
+            floor.map_grid.set(8, y, CellType.EVACUEE)
+        simulation.prepare()
+        coordinator = GlobalCoordinator(simulation.grid_world)
+        coordinator.plan_initial_routes(simulation.drones)
+
+        estimate = coordinator.forecast_initial_flow(simulation)
+
+        simulation.step([Action.RIGHT] * 3)
+        self.assertEqual(estimate.people_covered, simulation.evacuated_count)
+        self.assertEqual(estimate.clearance_seconds, simulation.get_step_duration_s())
+
+    def test_preview_uses_the_exit_cells_the_people_reach(self):
+        doorway = next(door for door in doorways_of(WIDE_EXIT) if door.kind == "exit")
+        first, second, _ = sorted((doorway.floor_id, *cell) for cell in doorway.cells)
+        same_entrance = [(iter([(1, doorway, first), (0, None, None)]), {}) for _ in range(2)]
+        separate_entrances = [
+            (iter([(1, doorway, entrance), (0, None, None)]), {}) for entrance in (first, second)
+        ]
+
+        self.assertEqual(_schedule_doorways(same_entrance), 2)
+        self.assertEqual(_schedule_doorways(separate_entrances), 1)
 
     def test_preview_counts_only_groups_with_planned_routes(self):
         config.door_flow_enabled = True
@@ -247,6 +332,37 @@ class InitialFlowEstimateTest(ConfigTestCase):
 
 
 class RerouteTest(ConfigTestCase):
+    def test_own_followers_do_not_trigger_or_cause_a_reroute(self):
+        config.door_flow_enabled = True
+        config.door_reroute_enabled = True
+        simulation = simulation_from_rows(compare_flow_rate.TWO_EXITS)
+        drone = place_drone(simulation, 11, 3)
+        place_people(simulation, [(x, y) for x in range(1, 15) for y in (11, 12)])
+        simulation.drone_followers = dict.fromkeys(simulation.evacuees, drone)
+        coordinator = GlobalCoordinator(simulation.grid_world)
+        routes = coordinator.plan_initial_routes(simulation.drones)
+        initial_route = routes[drone][:]
+        rerouter = FlowRerouter(coordinator)
+        departing = next(
+            index for index, person in enumerate(simulation.evacuees)
+            if (person.grid_x, person.grid_y) == (5, 12)
+        )
+        actions = [Action.STAY] * len(simulation.evacuees)
+        for tick in range(1, config.flow_forecast_interval + 1):
+            if tick == config.flow_forecast_interval:
+                actions[departing] = Action.DOWN
+            simulation.step(actions)
+            flow = simulation.grid_world.door_flow
+            self.assertNotIn(drone, flow.newly_congested_for_drones)
+
+        self.assertEqual(simulation.evacuated_count, 1)
+        exit_doorway = flow.doorway_of_node(initial_route[-1])
+        self.assertEqual(exit_doorway.capacity, 1)
+        self.assertGreater(flow.forecast_doorway(exit_doorway).queue, config.door_congestion_ticks)
+        self.assertLess(flow.forecast_doorway(exit_doorway).effective_capacity(), 0.5)
+        self.assertEqual(rerouter.step(simulation, routes), [])
+        self.assertEqual(routes[drone], initial_route)
+
     def test_second_group_goes_round_to_the_other_exit(self):
         seeds = range(1000, 1005)
         flow_only = [compare_flow_rate.run(compare_flow_rate.two_exit_simulation, seed, True, False) for seed in seeds]
@@ -269,7 +385,6 @@ class RerouteTest(ConfigTestCase):
         simulation = compare_flow_rate.two_exit_simulation(random.Random(1000))
         from controls.drone_astar import AStarDroneController
         from controls.evacuee_rl import QLearningFollowController
-        from controls.flow_forecast import FlowRerouter
         from controls.global_coordinator import GlobalCoordinator
 
         evacuees = QLearningFollowController()

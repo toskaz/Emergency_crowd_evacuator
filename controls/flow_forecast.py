@@ -81,16 +81,15 @@ class FlowForecast:
         (ux, uy), (vx, vy) = first.get_centroid(), second.get_centroid()
         return max(1.0, abs(ux - vx) + abs(uy - vy))
 
-    def doorway_arrivals(self, drone, route):
+    def doorway_arrivals(self, route):
         if self.door_flow is None or not route:
             return []
-        pace = self.ticks_per_cell(drone)
         elapsed = 0.0
         arrivals = []
         seen = set()
         for index, node in enumerate(route):
             if index > 0:
-                elapsed += self.travel_cells(route[index - 1], node) * pace
+                elapsed += self.travel_cells(route[index - 1], node)
             doorway = self.door_flow.doorway_of_node(node)
             if doorway is None or doorway.key in seen:
                 continue
@@ -111,7 +110,7 @@ class FlowForecast:
             route = self.remaining_route(drone, routes.get(drone), starts)
             if size == 0 or not route:
                 continue
-            for doorway, arrival in self.doorway_arrivals(drone, route):
+            for doorway, arrival in self.doorway_arrivals(route):
                 self.reservations.setdefault(doorway.key, []).append((drone, arrival, size))
 
     def remaining_route(self, drone, route, starts=None):
@@ -127,21 +126,20 @@ class FlowForecast:
             drones,
             key=lambda drone: min(
                 (arrival for _, arrival in self.doorway_arrivals(
-                    drone, self.remaining_route(drone, routes.get(drone), starts))),
+                    self.remaining_route(drone, routes.get(drone), starts))),
                 default=math.inf,
             ),
         )
 
     def free_at(self, doorway, arrival, exclude=None):
-        observed = self.door_flow.forecast_doorway(doorway)
-        capacity = observed.effective_capacity()
+        # Observed throughput includes this drone's followers, so routing uses nominal capacity.
         free = self.tick + self.door_flow.forecast_queue_ticks(doorway, exclude)
         others = [
             (other, other_arrival, size)
             for other, other_arrival, size in self.reservations.get(doorway.key, ())
             if other is not exclude and other_arrival <= arrival
         ]
-        timeline = door_timeline(others, capacity, free)
+        timeline = door_timeline(others, doorway.capacity, free)
         return timeline[-1][3] if timeline else free
 
     def wait_at(self, doorway, arrival, exclude=None):
@@ -151,11 +149,15 @@ class FlowForecast:
         return size / self.door_flow.forecast_doorway(doorway).effective_capacity()
 
     def finish_time(self, drone, route):
+        finish, _ = self._route_time(drone, route, include_passage=True)
+        return finish
+
+    def _route_time(self, drone, route, *, include_passage=False):
         if not route:
-            return math.inf
-        size = max(1, self.group_size(drone))
-        pace = self.ticks_per_cell(drone)
+            return math.inf, 0.0
+        pace = self.ticks_per_cell(drone) if include_passage else 1.0
         elapsed = 0.0
+        total_wait = 0.0
         bottleneck = 0.0
         seen = set()
         for index, node in enumerate(route):
@@ -165,17 +167,23 @@ class FlowForecast:
             if doorway is None or doorway.key in seen:
                 continue
             seen.add(doorway.key)
-            elapsed += self.wait_at(doorway, self.tick + elapsed, drone)
-            bottleneck = max(bottleneck, self.pass_ticks(doorway, size))
-        return self.tick + elapsed + bottleneck
+            wait = self.wait_at(doorway, self.tick + elapsed, drone)
+            elapsed += wait
+            total_wait += wait
+            if include_passage:
+                size = max(1, self.group_size(drone))
+                bottleneck = max(bottleneck, self.pass_ticks(doorway, size))
+        return self.tick + elapsed + bottleneck, total_wait
 
     def faster_route(self, drone, current, candidates):
-        current_finish = self.finish_time(drone, current)
+        current_finish, external_wait = self._route_time(drone, current)
+        if not external_wait:
+            return None, current_finish, current_finish
         best_route, best_finish = None, current_finish
         for candidate in candidates:
             if candidate == current:
                 continue
-            finish = self.finish_time(drone, candidate)
+            finish, _ = self._route_time(drone, candidate)
             if finish < best_finish:
                 best_route, best_finish = candidate, finish
         if best_route is None or best_finish + config.reroute_min_gain >= current_finish:
@@ -183,14 +191,12 @@ class FlowForecast:
         return best_route, current_finish, best_finish
 
     def apply_edge_weights(self, graph, drone, start_node):
-        pace = 1.0 if drone is None else self.ticks_per_cell(drone)
         for node_u, node_v, data in graph.edges(data=True):
             if data.get("weight", 1.0) >= HAZARD_WEIGHT:
                 continue
-            data["weight"] = self.travel_cells(node_u, node_v) * pace
-        if self.door_flow is None or drone is None or not self.group_size(drone) or start_node not in graph:
+            data["weight"] = self.travel_cells(node_u, node_v)
+        if self.door_flow is None or drone is None or start_node not in graph:
             return
-        size = max(1, self.group_size(drone))
         distances = nx.single_source_dijkstra_path_length(graph, start_node, weight="weight")
         costs = {}
         for doorway in self.door_flow.doorways:
@@ -198,9 +204,7 @@ class FlowForecast:
             if not reach:
                 continue
             arrival = self.tick + min(reach)
-            costs[doorway.key] = (
-                self.wait_at(doorway, arrival, drone) + self.pass_ticks(doorway, size)
-            )
+            costs[doorway.key] = self.wait_at(doorway, arrival, drone)
         for node_u, node_v, data in graph.edges(data=True):
             if data["weight"] >= HAZARD_WEIGHT:
                 continue
@@ -234,7 +238,7 @@ class FlowRerouter:
             world.flow_forecast = FlowForecast(world)
         forecast = world.flow_forecast
         forecast.observe(simulation)
-        congested = [doorway.key for doorway in world.door_flow.newly_congested_for_drones]
+        congested = world.door_flow.newly_congested_for_drones
         periodic = simulation.step_count % config.flow_forecast_interval == 0
         if not periodic and not congested:
             return []
@@ -244,7 +248,9 @@ class FlowRerouter:
         forecast.rebuild(simulation, routes, starts)
         changed = []
         for drone in forecast.route_order(simulation.drones, routes, starts):
-            new_route = self.consider(simulation, drone, routes, starts.get(drone), congested, periodic)
+            new_route = self.consider(
+                simulation, drone, routes, starts.get(drone), congested.get(drone, ()), periodic
+            )
             if new_route is None:
                 continue
             routes[drone] = new_route

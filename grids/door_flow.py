@@ -73,7 +73,6 @@ class DoorFlow:
         self.moved = set()
         self.newly_congested = []
         self.drone_followers = {}
-        self.newly_congested_for_drones = []
         self.doorways = []
         self._topology = None
         self.build()
@@ -95,15 +94,15 @@ class DoorFlow:
         self._topology = self._current_topology()
         self.forecast_doorways = {doorway.key: copy(doorway) for doorway in self.doorways}
         self.queued_followers = {}
-        self.newly_congested_for_drones = []
+        self.drone_congestion_streaks = {}
+        self.newly_congested_for_drones = {}
 
     def forecast_doorway(self, doorway):
         return self.forecast_doorways[doorway.key]
 
     def forecast_queue_ticks(self, doorway, exclude=None):
-        observed = self.forecast_doorway(doorway)
-        own_queue = self.queued_followers.get(doorway.key, {}).get(exclude, 0)
-        return (observed.queue - own_queue) / observed.effective_capacity()
+        queued = self.queued_followers.get(doorway.key, {})
+        return (sum(queued.values()) - queued.get(exclude, 0)) / doorway.capacity
 
     def _current_topology(self):
         return tuple(
@@ -163,7 +162,7 @@ class DoorFlow:
             if doorway is not None:
                 self._record_passage(doorway, entity)
 
-    def end_tick(self, evacuees):
+    def end_tick(self, evacuees, drones):
         queues = defaultdict(int)
         drone_queues = defaultdict(Counter)
         for evacuee in evacuees:
@@ -188,15 +187,35 @@ class DoorFlow:
 
         self.queued_followers = drone_queues
         self.newly_congested = []
-        self.newly_congested_for_drones = []
         for doorway in self.doorways:
             if self._update_queue(doorway, queues[doorway.key]):
                 self.newly_congested.append(doorway)
             forecast = self.forecast_doorway(doorway)
-            if self._update_queue(forecast, sum(drone_queues[doorway.key].values())):
-                self.newly_congested_for_drones.append(forecast)
+            self._update_queue(forecast, sum(drone_queues[doorway.key].values()))
 
+        self._update_drone_congestion(drones)
         self.moved.clear()
+
+    def _update_drone_congestion(self, drones):
+        previous = self.drone_congestion_streaks
+        self.drone_congestion_streaks = {}
+        self.newly_congested_for_drones = defaultdict(set)
+        for doorway in self.doorways:
+            key = doorway.key
+            queued = self.queued_followers[key]
+            total = sum(queued.values())
+            if total < config.door_congestion_min_people or total / doorway.capacity <= config.door_congestion_ticks:
+                continue
+            for drone in drones:
+                others = total - queued[drone]
+                if (others < config.door_congestion_min_people
+                        or others / doorway.capacity <= config.door_congestion_ticks):
+                    continue
+                entry = (drone, key)
+                streak = previous.get(entry, 0) + 1
+                self.drone_congestion_streaks[entry] = streak
+                if streak == config.door_congestion_streak:
+                    self.newly_congested_for_drones[drone].add(key)
 
     @staticmethod
     def _update_queue(doorway, queue):

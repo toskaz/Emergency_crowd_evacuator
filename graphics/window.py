@@ -273,7 +273,7 @@ class Window:
         else:
             estimate = getattr(context.state, "initial_flow_estimate", None)
             stats_title = {
-                "overview": "READY · COORDINATOR FORECAST" if estimate is not None else "READY",
+                "overview": "READY · GUIDED EVACUATION FORECAST" if estimate is not None else "READY",
                 "simulation_running": "RUNNING · SIMULATION STATS",
                 "simulation_paused": "PAUSED · SIMULATION STATS",
                 "simulation_editor": "EDITING HAZARDS",
